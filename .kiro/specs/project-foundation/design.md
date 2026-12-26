@@ -33,9 +33,9 @@ test/
 
 Dependency rule: `domain` <- `data`, `platform` <- `ui` <- `main`. `test/architecture/layer_test.dart` scans `lib/**/*.dart` import lines and fails on a violation (requirement 1.4). `data` may use `dart:io` and Flutter plugins. `platform` stays pure Dart so that interfaces can be faked anywhere.
 
-`flutter create --platforms=linux,android --org dev.savesync --project-name save_sync .` creates the project. Android `minSdk = 29` is set explicitly in `android/app/build.gradle(.kts)` (not `flutter.minSdkVersion`). Linux builds are x86_64 only because CI runs on `ubuntu-latest`; no cross-compile is configured. The application ID `dev.savesync.save_sync` is a placeholder (see section 9).
+`flutter create --platforms=linux,android --org dev.hectorzelaya --project-name save_sync .` creates the project. Android `minSdk = 29` is set explicitly in `android/app/build.gradle(.kts)` (not `flutter.minSdkVersion`). Linux builds are x86_64 only because CI runs on `ubuntu-latest`; no cross-compile is configured. The application ID is `dev.hectorzelaya.save_sync` (confirmed, see section 9).
 
-Dependencies: `flutter_riverpod` (dependency injection and UI state), `path_provider` (config directory), `path` (joins). Dev: `flutter_test`, `flutter_lints`. No other packages. Riverpod is chosen over passing constructors by hand because later specs add many services (remote factory, sync engine) the UI must read and tests must override.
+Dependencies: `flutter_riverpod` (3.x), `meta`, `material_ui` (dependency injection and UI state), `path_provider` (config directory), `path` (joins). Dev: `flutter_test`, `flutter_lints`. No other packages. Riverpod is chosen over passing constructors by hand because later specs add many services (remote factory, sync engine) the UI must read and tests must override.
 
 ## 2. Domain models
 
@@ -76,12 +76,12 @@ Decisions:
 ### 3.1 Device name (R1.2)
 
 ```dart
-String normalizeDeviceName(String input) => input.toLowerCase();
+String normalizeDeviceName(String input) => asciiLowercase(input);
 sealed class DeviceNameError { empty, tooLong(max), invalidChars(Set<String>) }
 DeviceNameResult validateDeviceName(String input);   // runs on the normalized value
 ```
 
-- `toLowerCase()` here is Unicode lowercase on purpose: the requirement says "convert uppercase letters". The result is validated afterwards, so `İ` becomes `i̇` (i plus a combining dot) and is rejected with the offending character shown. No locale-specific behavior, because Dart's `toLowerCase` is locale-independent.
+- Normalization lowercases only `A-Z` (`asciiLowercase`), the same helper as the game folder name rule. Implementation finding: Dart's `String.toLowerCase` maps `İ` (U+0130) to plain `i` on the VM, so `İstanbul` would have been accepted as `istanbul`, and other runtimes differ. ASCII-only gives one result everywhere. `É`, `İ` and the Kelvin sign are left as they are and then rejected, with the character shown.
 - Whitespace is not trimmed: a space is an "other character" and is rejected with a message naming it. This avoids silently changing what the user typed.
 - Valid: `^[a-z0-9-]{1,24}$`. Leading, trailing and doubled `-` are allowed (the requirement allows them). Parsing stays unambiguous because the timestamp has a fixed width (section 3.3).
 - Length counts UTF-16 code units of the normalized string. Any non-ASCII character is rejected anyway, so the count only matters for valid names.
@@ -212,9 +212,12 @@ The interface lives in `domain` and is the only logging API other code uses. Cal
 1. Field keys matching `/pass(word|wd)?|auth|cookie|token|secret|credential|api[-_]?key/i` have their value replaced by `[REDACTED]`.
 2. In free text (message and every field value), these are replaced:
    - header-style lines `Authorization: …` and `Proxy-Authorization: …` (to the end of line), plus `Cookie:` and `Set-Cookie:` lines;
-   - `Bearer <token>` and `Basic <base64>` credentials;
-   - URL user info: `scheme://user:pass@host` becomes `scheme://[REDACTED]@host`.
-3. A `redact` test table covers each pattern, case variants, multiple matches in one string, and strings that must stay unchanged (for example the word "password" inside a sentence with no value is not special; only the patterns above are).
+   - `Bearer <token>` and `Basic <base64>` credentials (`Basic` is only matched when the token looks like base64, so "Basic settings" is left alone);
+   - URL user info: `scheme://user:pass@host` becomes `scheme://[REDACTED]@host`;
+   - `password=value`, `token: value`, `secret=value` and `api_key=value` pairs (key kept, value replaced).
+3. A `redact` test table covers each pattern, case variants, multiple matches in one string, and strings that must stay unchanged (for example the word "password" inside a sentence with no `=` or `:` after it).
+
+Implementation notes: inputs are cut to fixed lengths (message 2,000 characters, field value 500, at most 16 fields) before redaction, so redaction never runs on huge strings. A secret cut in half still matches because the patterns match on the key side. An early draft of the key=value pattern had a `[\w-]*` prefix that took minutes on a 500,000-character message; the prefix was removed.
 
 Defense in depth, since text redaction cannot catch everything:
 - The data model has no password field (F2.3), and `SecretStore` is the only place a password value exists.
@@ -231,8 +234,8 @@ Everything is pure Dart. These are first versions; the implementing spec may add
 /// Path relative to a remote's base path or to a folder root. Segments, never a joined string.
 final class RelPath {
   final List<String> segments;          // each non-empty, no '/', not '.' or '..'
-  RelPath(this.segments);               // throws ArgumentError on bad segments
-  static const root = RelPath([]);
+  RelPath(Iterable<String> segments);   // throws ArgumentError on bad segments
+  static final RelPath root;
   RelPath child(String name);
   RelPath? get parent;
   String get name;
@@ -252,18 +255,18 @@ enum EntryType { file, directory }
 final class RemoteEntry { final String name; final EntryType type; final int? size; final DateTime? modified; }
 
 abstract interface class RemoteStorage {
-  /// Direct children of [path]. Throws RemoteNotFound if [path] is missing.
+  /// Direct children of [path]. Throws StorageNotFound if [path] is missing.
   Future<List<RemoteEntry>> list(RelPath path, {CancelToken? cancel});
-  /// Creates one folder; the parent must exist. Throws RemoteAlreadyExists if present.
+  /// Creates one folder; the parent must exist. Throws StorageAlreadyExists if present.
   Future<void> createFolder(RelPath path, {CancelToken? cancel});
   /// Streams [data] into a new file of exactly [length] bytes. Overwrites an existing file.
   Future<void> upload(RelPath path, Stream<List<int>> data, {required int length, ProgressCallback? onProgress, CancelToken? cancel});
   /// Streams file content. Errors surface through the stream.
   Stream<List<int>> download(RelPath path, {ProgressCallback? onProgress, CancelToken? cancel});
   /// Renames a file or folder within the same parent or elsewhere on the same remote.
-  /// Throws RemoteAlreadyExists if [to] exists; never overwrites.
+  /// Throws StorageAlreadyExists if [to] exists; never overwrites.
   Future<void> rename(RelPath from, RelPath to, {CancelToken? cancel});
-  /// Deletes a file, or a folder with everything in it. Throws RemoteNotFound if missing.
+  /// Deletes a file, or a folder with everything in it. Throws StorageNotFound if missing.
   Future<void> delete(RelPath path, {CancelToken? cancel});
   /// Null when [path] does not exist.
   Future<RemoteEntry?> stat(RelPath path, {CancelToken? cancel});
@@ -272,17 +275,17 @@ abstract interface class RemoteStorage {
 
 Why this shape works for both back ends:
 - **Same vocabulary as the requirements.** Push needs `createFolder` (`.partial-…`), `upload` per file, `stat` for the size check (R4.4), `rename` to publish (R4.3) and `delete` to clean up (R4.9, R7.2). Pull needs `list` (R5.1, R5.9) and `download`. Test connection (R2.5) is built from the same calls.
-- **WebDAV mapping:** `list` = `PROPFIND` Depth 1 (the folder's own entry removed), `createFolder` = `MKCOL` (405 maps to `RemoteAlreadyExists`, 409 to `RemoteNotFound` for the parent), `upload` = streamed `PUT` with `Content-Length: length`, `download` = `GET`, `rename` = `MOVE` with `Overwrite: F` (412 maps to `RemoteAlreadyExists`), `delete` = `DELETE`, `stat` = `PROPFIND` Depth 0.
+- **WebDAV mapping:** `list` = `PROPFIND` Depth 1 (the folder's own entry removed), `createFolder` = `MKCOL` (405 maps to `StorageAlreadyExists`, 409 to `StorageNotFound` for the parent), `upload` = streamed `PUT` with `Content-Length: length`, `download` = `GET`, `rename` = `MOVE` with `Overwrite: F` (412 maps to `StorageAlreadyExists`), `delete` = `DELETE`, `stat` = `PROPFIND` Depth 0.
 - **Storage folder mapping:** `list`/`stat`/`createFolder`/`rename`/`delete` map to `FolderAccess` calls on the remote's root plus the `RelPath`. `rename` on the same volume is atomic on Linux; on Android SAF `renameDocument` only renames within a parent, so `folder-access` documents how it handles a `rename` that changes the parent (not needed by the planned flows, which only rename in place). The interface permits both; `sync-engine` only renames in place.
 - **No-overwrite `rename`** is what makes R4.7 enforceable without a race-prone `stat` first, and matches `MOVE` with `Overwrite: F`. On the storage folder remote the implementer checks and renames; a small race window is accepted for a single-user local folder.
 - **`length` on upload.** WebDAV `PUT` of a stream without a length falls back to chunked encoding, which some servers (nginx dav, some Synology configs) reject. Giving the length up front also lets the engine verify the size (R4.4) and drives progress without buffering (R10.1, files up to 4 GB use `int`, which is 64-bit in Dart on both targets).
-- **Cancellation and progress** are parameters, not return-value types, so simple fakes stay simple. A cancelled call throws `RemoteCancelled`.
-- **Retries (R10.3)** are not part of this interface. `sync-engine` wraps calls in a retry helper that retries `RemoteNetworkError` only.
+- **Cancellation and progress** are parameters, not return-value types, so simple fakes stay simple. A cancelled call throws `StorageCancelled`.
+- **Retries (R10.3)** are not part of this interface. `sync-engine` wraps calls in a retry helper that retries `StorageNetworkError` only.
 - **No `exists`, `copy` or `move` across remotes.** `stat` covers existence, and nothing in the requirements needs a server-side copy.
 - **Recursive operations are not on the interface.** Walking a tree is `list` repeated; `sync-engine` owns it. `delete` is the one exception because recursive delete of a folder is native to `DELETE` and to file systems.
 
 Errors (`sealed class StorageException implements Exception`, shared with `FolderAccess`; field `message` in plain language, field `cause` of type `Object?` which is never shown or logged by default):
-`RemoteNotFound`, `RemoteAlreadyExists`, `RemoteAccessLost` (folder permission gone, maps to R3.7), `RemoteAuthFailed` (401/403), `RemoteNetworkError` (retryable), `RemoteCancelled`, `RemoteOtherError`. Implementers must not put URLs with user info, headers or passwords in `message`; the `OperationLog` redaction is a second line of defense.
+`StorageNotFound`, `StorageAlreadyExists`, `StorageAccessLost` (folder permission gone, maps to R3.7), `StorageAuthFailed` (401/403), `StorageNetworkError` (retryable), `StorageCancelled`, `StorageOtherError`. Implementers must not put URLs with user info, headers or passwords in `message`; the `OperationLog` redaction is a second line of defense.
 
 ### 6.3 `FolderAccess` (implemented by `folder-access`)
 
@@ -304,7 +307,7 @@ abstract interface class FolderAccess {
 }
 ```
 
-Errors: `RemoteStorage` and `FolderAccess` throw subclasses of one sealed base, `StorageException` (section 6.2), so `sync-engine` handles a single error family. In section 6.2 the class names `RemoteNotFound` and so on are the subclasses of that base.
+Errors: `RemoteStorage` and `FolderAccess` throw subclasses of one sealed base, `StorageException` (section 6.2), so `sync-engine` handles a single error family.  The subclasses are `StorageNotFound`, `StorageAlreadyExists`, `StorageAccessLost`, `StorageAuthFailed`, `StorageNetworkError`, `StorageCancelled` and `StorageOtherError`.
 
 The overlap check (R3.10, R3.11) and the permission handling are deliberately not specified here; the `folder-access` spec defines them. `FolderAccess` needs only to expose a way for that spec to add `Future<OverlapResult> compare(FolderRef a, FolderRef b)` later.
 
@@ -364,11 +367,11 @@ jobs:
 - Debug artifacts are not uploaded (not requested).
 - `analysis_options.yaml` includes `flutter_lints` and adds `prefer_final_locals`, `always_declare_return_types`, `avoid_print`, `unawaited_futures`, and treats `invalid_annotation_target` as error. `avoid_print` backs the "nothing is printed unredacted" rule.
 
-## 9. Decisions to confirm
+## 9. Decisions (all confirmed by the owner)
 
-- **D1. ASCII-only lowercase in `gameFolderName`.** R3.3 says "lowercase". Unicode lowercase maps `K` (Kelvin sign, U+212A) to `k` and `İ` (U+0130) to `i̇`, so those labels would produce a different folder name from ASCII lowercase, and the Unicode tables can change between Dart/Unicode versions. Two devices on different app versions could then derive different folder names. This design lowercases only `A-Z`, so `K` and `İ` become `-` (or a separator). For every label without these two characters the result is identical to the literal rule. Please confirm, or I follow the literal Unicode reading.
-- **D2. Device name is not trimmed.** `" laptop"` is rejected with a message about the space, not silently fixed. Confirm.
-- **D3. Application ID `dev.savesync.save_sync`.** Placeholder. The Android application ID cannot change after the first release without losing updates and data (R11.4), so decide before `packaging`.
+- **D1. ASCII-only lowercase in `gameFolderName`.** R3.3 says "lowercase". Unicode lowercase maps `K` (Kelvin sign, U+212A) to `k` and `İ` (U+0130) to `i̇`, so those labels would produce a different folder name from ASCII lowercase, and the Unicode tables can change between Dart/Unicode versions. Two devices on different app versions could then derive different folder names. This design lowercases only `A-Z`, so `K` and `İ` become `-` (or a separator). For every label without these two characters the result is identical to the literal rule. Confirmed. The same ASCII-only rule is used for device names (see 3.1).
+- **D2. Device name is not trimmed.** `" laptop"` is rejected with a message about the space, not silently fixed. Confirmed.
+- **D3. Application ID `dev.hectorzelaya.save_sync`.** Confirmed by the owner.
 - **D4. `android:allowBackup="false"`.** See section 4.1.
 - **D5. Log cap 1,000,000 bytes**, not 1,048,576, so the file is under 1 MB under both readings.
 - **D6. Shared `StorageException` base for folder and remote errors** (section 6.2), so `sync-engine` handles one error family.
@@ -390,3 +393,10 @@ jobs:
 | Architecture | scan | layer import rule |
 | UI | widget | first run shows only name screen; invalid input disables Save and shows message; uppercase lowercased; saving routes to home; settings edit persists; too-new config shows error |
 | Interfaces | fakes | contract tests on fakes |
+
+## 11. Implementation notes
+
+- **Flutter version.** CI and local runs use Flutter 3.50.4 (stable when this was built), pinned in `.github/workflows/ci.yml`. In this version the Material widgets come from the `material_ui` package, which `flutter create` adds to `pubspec.yaml`; the UI imports `package:material_ui/material_ui.dart`. The layer test treats `material_ui` as Flutter.
+- **Riverpod 3 retries** a failed provider by default. `appConfigProvider` turns that off so a too-new config shows its message at once.
+- **Config repository hooks.** `JsonConfigRepository` takes `schemaVersion`, `migrations`, `now` and `renameFile` parameters, so tests cover migrations, corrupt-file names and a failing rename without touching the real clock or file system.
+- **Local builds.** The sandbox used to write this has no GTK headers and no Android SDK, so `flutter build linux` and `flutter build apk` run in CI only.

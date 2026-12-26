@@ -1,0 +1,227 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Layer rule: domain <- data, platform <- ui <- main.
+///
+/// - domain: no other layer, no dart:io, no Flutter.
+/// - platform: domain only, no dart:io, no Flutter.
+/// - data: domain only (may use dart:io and plain packages), no Flutter.
+/// - ui and main.dart: anything.
+const Map<String, Set<String>> _allowedLayers = {
+  'domain': {'domain'},
+  'platform': {'domain', 'platform'},
+  'data': {'domain', 'data'},
+  'ui': {'domain', 'data', 'platform', 'ui'},
+};
+
+const Set<String> _pureLayers = {'domain', 'platform'};
+const Set<String> _noFlutterLayers = {'domain', 'platform', 'data'};
+
+final RegExp _importLine = RegExp(
+  r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
+  multiLine: true,
+);
+
+String? _layerOf(String path) {
+  final parts = path.split('/');
+  if (parts.length < 3 || parts[0] != 'lib') return null; // lib/main.dart
+  return parts[1];
+}
+
+String _resolve(String fromFile, String target) {
+  final base = fromFile.split('/')..removeLast();
+  for (final seg in target.split('/')) {
+    if (seg == '..') {
+      base.removeLast();
+    } else if (seg != '.') {
+      base.add(seg);
+    }
+  }
+  return base.join('/');
+}
+
+/// Returns one message per violation. [sources] maps `lib/...` paths to text.
+List<String> findViolations(Map<String, String> sources) {
+  final out = <String>[];
+  for (final entry in sources.entries) {
+    final layer = _layerOf(entry.key);
+    if (layer == null) continue;
+    final allowed = _allowedLayers[layer];
+    if (allowed == null) {
+      out.add('${entry.key}: unknown layer "$layer"');
+      continue;
+    }
+    for (final m in _importLine.allMatches(entry.value)) {
+      final target = m.group(1)!;
+      String? targetLayer;
+      if (target.startsWith('package:save_sync/')) {
+        targetLayer = _layerOf(
+          'lib/${target.substring('package:save_sync/'.length)}',
+        );
+        if (targetLayer == null) {
+          out.add('${entry.key}: imports the app entry point ($target)');
+          continue;
+        }
+      } else if (!target.contains(':')) {
+        targetLayer = _layerOf(_resolve(entry.key, target));
+        if (targetLayer == null) {
+          out.add('${entry.key}: imports outside the layers ($target)');
+          continue;
+        }
+      }
+      if (targetLayer != null && !allowed.contains(targetLayer)) {
+        out.add('${entry.key}: $layer must not import $targetLayer ($target)');
+      }
+      if (_pureLayers.contains(layer) &&
+          (target == 'dart:io' || target == 'dart:ui')) {
+        out.add('${entry.key}: $layer must not import $target');
+      }
+      if (_noFlutterLayers.contains(layer) &&
+          (target.startsWith('package:flutter/') ||
+              target.startsWith('package:flutter_') ||
+              target.startsWith('package:material_ui/') ||
+              target == 'dart:ui')) {
+        out.add('${entry.key}: $layer must not import Flutter ($target)');
+      }
+    }
+  }
+  return out;
+}
+
+void main() {
+  test('the real source tree follows the layer rule', () {
+    final sources = <String, String>{};
+    for (final f in Directory(
+      'lib',
+    ).listSync(recursive: true).whereType<File>()) {
+      if (f.path.endsWith('.dart')) {
+        sources[f.path.replaceAll('\\', '/')] = f.readAsStringSync();
+      }
+    }
+    expect(sources, isNotEmpty);
+    expect(findViolations(sources), isEmpty);
+  });
+
+  group('checker detects violations (self-test)', () {
+    final cases = <(String, String, String, bool)>[
+      (
+        'domain imports data (relative)',
+        'lib/domain/a.dart',
+        "import '../data/b.dart';",
+        true,
+      ),
+      (
+        'domain imports ui (package)',
+        'lib/domain/a.dart',
+        "import 'package:save_sync/ui/app.dart';",
+        true,
+      ),
+      (
+        'domain imports dart:io',
+        'lib/domain/a.dart',
+        "import 'dart:io';",
+        true,
+      ),
+      (
+        'domain imports flutter',
+        'lib/domain/a.dart',
+        "import 'package:flutter/material.dart';",
+        true,
+      ),
+      (
+        'domain imports material_ui',
+        'lib/domain/a.dart',
+        "import 'package:material_ui/material_ui.dart';",
+        true,
+      ),
+      (
+        'domain exports data',
+        'lib/domain/a.dart',
+        "export '../data/b.dart';",
+        true,
+      ),
+      (
+        'domain imports main',
+        'lib/domain/a.dart',
+        "import 'package:save_sync/main.dart';",
+        true,
+      ),
+      (
+        'domain imports itself',
+        'lib/domain/rules/a.dart',
+        "import '../models/b.dart';",
+        false,
+      ),
+      (
+        'domain imports meta and dart:async',
+        'lib/domain/a.dart',
+        "import 'dart:async';\nimport 'package:meta/meta.dart';",
+        false,
+      ),
+      (
+        'platform imports domain',
+        'lib/platform/a.dart',
+        "import '../domain/b.dart';",
+        false,
+      ),
+      (
+        'platform imports data',
+        'lib/platform/a.dart',
+        "import '../data/b.dart';",
+        true,
+      ),
+      (
+        'platform imports dart:io',
+        'lib/platform/a.dart',
+        "import 'dart:io';",
+        true,
+      ),
+      (
+        'data imports domain',
+        'lib/data/a.dart',
+        "import '../domain/b.dart';",
+        false,
+      ),
+      (
+        'data imports platform',
+        'lib/data/a.dart',
+        "import '../platform/b.dart';",
+        true,
+      ),
+      ('data imports ui', 'lib/data/a.dart', "import '../ui/b.dart';", true),
+      ('data imports dart:io', 'lib/data/a.dart', "import 'dart:io';", false),
+      (
+        'data imports flutter',
+        'lib/data/a.dart',
+        "import 'package:flutter/foundation.dart';",
+        true,
+      ),
+      (
+        'ui imports everything',
+        'lib/ui/a.dart',
+        "import '../data/b.dart';\nimport '../platform/c.dart';\nimport '../domain/d.dart';",
+        false,
+      ),
+      (
+        'main may import anything',
+        'lib/main.dart',
+        "import 'ui/app.dart';\nimport 'data/x.dart';",
+        false,
+      ),
+      ('unknown layer', 'lib/misc/a.dart', "import 'dart:async';", true),
+      (
+        'relative import that escapes lib',
+        'lib/domain/a.dart',
+        "import '../../test/x.dart';",
+        true,
+      ),
+    ];
+    for (final (desc, path, src, shouldFail) in cases) {
+      test(desc, () {
+        final v = findViolations({path: src});
+        expect(v.isNotEmpty, shouldFail, reason: v.join('\n'));
+      });
+    }
+  });
+}

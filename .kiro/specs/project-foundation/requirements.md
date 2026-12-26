@@ -36,7 +36,7 @@ Each requirement uses EARS wording. "Traces to" names the source requirement in 
 
 **User story:** As a user, I want clear feedback when I type a device name.
 
-3.1 THE `normalizeDeviceName` function SHALL convert uppercase letters to lowercase and SHALL NOT trim or remove other characters. (Traces to: 1.2)
+3.1 THE `normalizeDeviceName` function SHALL convert the letters `A-Z` to lowercase and SHALL NOT trim, remove or convert any other character. Conversion SHALL be ASCII-only so that every Dart runtime gives the same result. (Traces to: 1.2)
 3.2 THE `validateDeviceName` function SHALL accept a name of 1 to 24 characters from `a-z`, `0-9` and `-`, after normalization, and SHALL return a typed error (empty, too long, invalid characters) with a plain-language message otherwise. (Traces to: 1.2)
 3.3 THE invalid-characters message SHALL name the offending characters.
 3.4 Both functions SHALL be pure.
