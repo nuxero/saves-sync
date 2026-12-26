@@ -29,6 +29,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final DeviceNameResult r = _result;
     if (r is! DeviceNameValid || !_canSave) return;
     final NavigatorState nav = Navigator.of(context);
+    final Route<dynamic>? route = ModalRoute.of(context);
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
     setState(() {
       _saving = true;
@@ -39,7 +40,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       messenger.showSnackBar(
         SnackBar(content: Text('Device name changed to "${r.name}".')),
       );
-      nav.pop();
+      // Pop only the screen that started this save. The user may have left
+      // and opened Settings again while the write ran.
+      if (mounted && route != null && route.isCurrent) nav.pop();
     } catch (_) {
       if (mounted) {
         setState(() {

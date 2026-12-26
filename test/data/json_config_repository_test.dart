@@ -94,6 +94,26 @@ void main() {
       expect(names().where((n) => n.contains('corrupt')), hasLength(1));
     });
 
+    test(
+      'if the copy cannot be made, loading fails and the original is untouched',
+      () async {
+        cfg().writeAsStringSync('garbage');
+        // A folder where the copy should go makes the copy fail.
+        Directory('${dir.path}/config.json.corrupt-20250102T030405Z')
+            .createSync();
+        final repo = JsonConfigRepository(
+          dir,
+          now: () => DateTime.utc(2025, 1, 2, 3, 4, 5),
+        );
+        await expectLater(repo.load(), throwsA(isA<FileSystemException>()));
+        await expectLater(
+          repo.update((c) => sample),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(cfg().readAsStringSync(), 'garbage');
+      },
+    );
+
     test('a later save replaces the corrupt file and keeps the copy', () async {
       cfg().writeAsStringSync('garbage');
       final repo = JsonConfigRepository(dir);
@@ -183,14 +203,58 @@ void main() {
       },
     );
 
-    test('a leftover tmp file from a crash is ignored and replaced', () async {
+    test('a leftover tmp file from a crash is ignored', () async {
       File('${dir.path}/config.json.tmp').writeAsStringSync('{half');
       final repo = JsonConfigRepository(dir);
       expect(await repo.load(), AppConfig.empty);
       await repo.save(sample);
       expect(await repo.load(), sample);
-      expect(names(), ['config.json']);
+      expect(jsonDecode(cfg().readAsStringSync()), isA<Map>());
     });
+
+    test('a failed rename removes its temporary file', () async {
+      final repo = JsonConfigRepository(
+        dir,
+        renameFile: (from, to) async => throw const FileSystemException('x'),
+      );
+      await expectLater(repo.save(sample), throwsA(isA<FileSystemException>()));
+      expect(names(), isEmpty);
+    });
+
+    test(
+      'two repositories (two processes) writing at once never corrupt the file',
+      () async {
+        final a = JsonConfigRepository(dir);
+        final b = JsonConfigRepository(dir);
+        AppConfig cfgOf(String n) => AppConfig(
+          device: DeviceSettings(deviceName: n),
+          games: [
+            for (var i = 0; i < 200; i++)
+              Game(
+                id: '$n$i',
+                label: n * 20,
+                remoteId: 'r',
+                targetFolder: '/t',
+              ),
+          ],
+        );
+        await Future.wait([
+          for (var i = 0; i < 20; i++) ...[
+            a.save(cfgOf('a')),
+            b.save(i.isEven ? cfgOf('b') : AppConfig.empty),
+          ],
+        ]);
+        final loaded = await JsonConfigRepository(dir).load();
+        expect(names().where((n) => n.contains('corrupt')), isEmpty);
+        expect(
+          loaded.device.deviceName == null ||
+              loaded.device.deviceName == 'a' ||
+              loaded.device.deviceName == 'b',
+          isTrue,
+        );
+        expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+      },
+    );
   });
 
   group('update', () {

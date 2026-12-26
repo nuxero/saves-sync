@@ -50,7 +50,8 @@ void remoteStorageContract(RemoteStorage Function() make) {
       expect(byName.keys.toSet(), {'sub', 'a.sav'});
       expect(byName['sub']!.type, EntryType.directory);
       expect(byName['a.sav']!.type, EntryType.file);
-      expect(byName['a.sav']!.size, 5);
+      // Size may be unknown (null), but it must not be wrong.
+      expect(byName['a.sav']!.size, anyOf(isNull, 5));
     });
     test('stat reports type and size', () async {
       await s.createFolder(game);
@@ -58,7 +59,7 @@ void remoteStorageContract(RemoteStorage Function() make) {
       expect((await s.stat(game))!.type, EntryType.directory);
       final RemoteEntry f = (await s.stat(file))!;
       expect(f.type, EntryType.file);
-      expect(f.size, 2);
+      expect(f.size, anyOf(isNull, 2));
     });
   });
 
@@ -105,7 +106,7 @@ void remoteStorageContract(RemoteStorage Function() make) {
       await s.createFolder(game);
       await put(file, []);
       expect(await readAll(s.download(file)), isEmpty);
-      expect((await s.stat(file))!.size, 0);
+      expect((await s.stat(file))!.size, anyOf(isNull, 0));
     });
     test('upload replaces an existing file', () async {
       await s.createFolder(game);

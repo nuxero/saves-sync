@@ -87,6 +87,29 @@ void main() {
     }
   });
 
+  group('invisible characters are reported by code point', () {
+    final cases = <(String, String, String)>[
+      ('zero-width space', 'deck\u200b', 'U+200B'),
+      ('zero-width joiner', 'de\u200dck', 'U+200D'),
+      ('byte order mark', '\ufeffdeck', 'U+FEFF'),
+      ('no-break space', 'a\u00a0b', 'U+00A0'),
+      ('soft hyphen', 'a\u00adb', 'U+00AD'),
+      ('ideographic space', 'a\u3000b', 'U+3000'),
+      ('variation selector', 'a\ufe0f', 'U+FE0F'),
+      ('tab', 'a\tb', 'U+0009'),
+    ];
+    for (final (desc, input, expected) in cases) {
+      test(desc, () {
+        final r = validateDeviceName(input) as DeviceNameInvalidChars;
+        expect(r.message, contains(expected));
+      });
+    }
+    test('visible characters stay readable', () {
+      final r = validateDeviceName('caf\u00e9') as DeviceNameInvalidChars;
+      expect(r.message, contains('"\u00e9"'));
+    });
+  });
+
   group('error messages', () {
     test('empty message is not blank', () {
       expect(const DeviceNameEmpty().message, isNotEmpty);

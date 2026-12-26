@@ -13,12 +13,19 @@ class FileOperationLog implements OperationLog {
   static const String fileName = 'operations.log';
   static const int defaultMaxBytes = 1000000;
 
-  /// A single encoded entry never exceeds this.
+  /// Smallest cap that still fits a minimal entry.
+  static const int minMaxBytes = 512;
+
+  /// A single encoded entry never exceeds this (nor half of [maxBytes]).
   static const int maxEntryBytes = 8192;
   static const int _maxFields = 16;
   static const int _maxFieldValue = 500;
   static const int _maxKey = 64;
   static const int _maxMessage = 2000;
+
+  /// Input longer than this is cut before redaction, so the regular
+  /// expressions never run on huge strings.
+  static const int _maxRawInput = 16384;
 
   final Directory directory;
   final int maxBytes;
@@ -26,6 +33,7 @@ class FileOperationLog implements OperationLog {
   final void Function(String line)? secondarySink;
   final AsyncQueue _queue = AsyncQueue();
   int? _size;
+  bool _needsLeadingNewline = false;
 
   /// [secondarySink] receives the same redacted text that is written to the
   /// file. Nothing unredacted is ever printed.
@@ -34,9 +42,20 @@ class FileOperationLog implements OperationLog {
     this.maxBytes = defaultMaxBytes,
     DateTime Function()? now,
     this.secondarySink,
-  }) : _now = now ?? DateTime.now;
+  }) : _now = now ?? DateTime.now {
+    if (maxBytes < minMaxBytes) {
+      throw ArgumentError.value(
+        maxBytes,
+        'maxBytes',
+        'must be at least $minMaxBytes',
+      );
+    }
+  }
 
   File get _file => File('${directory.path}/$fileName');
+
+  int get _entryLimit =>
+      maxEntryBytes < maxBytes ~/ 2 ? maxEntryBytes : maxBytes ~/ 2;
 
   @override
   Future<void> add(
@@ -58,6 +77,20 @@ class FileOperationLog implements OperationLog {
     });
   }
 
+  /// Cuts overlong raw input before redaction. The last whitespace-separated
+  /// token is dropped when something was cut, because a half token such as
+  /// `https://user:pass` (the `@` is gone) would not be recognized as a secret.
+  static String _precut(String s) {
+    if (s.length <= _maxRawInput) return s;
+    final String head = s.substring(0, _maxRawInput);
+    final int lastSpace = head.lastIndexOf(RegExp(r'\s'));
+    return lastSpace < 0 ? '' : head.substring(0, lastSpace);
+  }
+
+  /// Cuts text that is already redacted, so it cannot expose anything.
+  static String _cut(String s, int max) =>
+      s.length <= max ? s : '${s.substring(0, max)}…';
+
   String _encode(
     DateTime time,
     LogLevel level,
@@ -65,34 +98,38 @@ class FileOperationLog implements OperationLog {
     String message,
     Map<String, String> fields,
   ) {
-    // Cut first so that redaction never runs on huge input. A secret cut in
-    // half still matches the patterns, because they match on the key side.
-    final r = redact(_cut(message, _maxMessage), <String, String>{
+    final r = redact(_precut(message), <String, String>{
       for (final MapEntry<String, String> e in fields.entries.take(_maxFields))
-        _cut(e.key, _maxKey): _cut(e.value, _maxFieldValue),
+        _cut(e.key, _maxKey): _precut(e.value),
     });
-    final Map<String, String> limited = <String, String>{};
-    for (final MapEntry<String, String> e in r.fields.entries.take(
-      _maxFields,
-    )) {
-      limited[_cut(e.key, _maxKey)] = _cut(e.value, _maxFieldValue);
-    }
-    String encode(String msg, Map<String, String> f) => jsonEncode(
+    final String op = _cut(redactText(_precut(operation)), _maxKey);
+    final Map<String, String> limited = <String, String>{
+      for (final MapEntry<String, String> e in r.fields.entries)
+        e.key: _cut(e.value, _maxFieldValue),
+    };
+
+    String encode(String o, String msg, Map<String, String> f) => jsonEncode(
       LogEntry(
         time: time,
         level: level,
-        operation: redactText(_cut(operation, _maxKey)),
+        operation: o,
         message: msg,
         fields: f,
       ).toJson(),
     );
 
-    String line = encode(_cut(r.message, _maxMessage), limited);
-    if (utf8.encode(line).length > maxEntryBytes) {
-      line = encode(_cut(r.message, 1000), const <String, String>{});
-    }
-    if (utf8.encode(line).length > maxEntryBytes) {
-      line = encode(_cut(r.message, 200), const <String, String>{});
+    // Try smaller forms until the encoded entry fits.
+    final List<String Function()> attempts = <String Function()>[
+      () => encode(op, _cut(r.message, _maxMessage), limited),
+      () => encode(op, _cut(r.message, 1000), const <String, String>{}),
+      () => encode(op, _cut(r.message, 200), const <String, String>{}),
+      () => encode(_cut(op, 16), _cut(r.message, 20), const <String, String>{}),
+      () => encode('log', '', const <String, String>{}),
+    ];
+    String line = '';
+    for (final String Function() attempt in attempts) {
+      line = attempt();
+      if (utf8.encode(line).length <= _entryLimit) break;
     }
     return line;
   }
@@ -100,17 +137,49 @@ class FileOperationLog implements OperationLog {
   static Future<String> _readText(File f) async =>
       utf8.decode(await f.readAsBytes(), allowMalformed: true);
 
-  static String _cut(String s, int max) =>
-      s.length <= max ? s : '${s.substring(0, max)}…';
-
-  Future<void> _append(List<int> bytes) async {
+  Future<void> _prepare() async {
+    if (_size != null) return;
     final File file = _file;
-    _size ??= await file.exists() ? await file.length() : 0;
-    if (_size! + bytes.length > maxBytes) {
-      await _trim(bytes.length);
+    if (!await file.exists()) {
+      _size = 0;
+      _needsLeadingNewline = false;
+      return;
     }
-    await file.writeAsBytes(bytes, mode: FileMode.append, flush: true);
-    _size = _size! + bytes.length;
+    final RandomAccessFile raf = await file.open();
+    try {
+      final int length = await raf.length();
+      _size = length;
+      if (length == 0) {
+        _needsLeadingNewline = false;
+      } else {
+        // A crash can leave a half-written line without a newline. Start the
+        // next entry on a fresh line so it is not glued to the fragment.
+        await raf.setPosition(length - 1);
+        _needsLeadingNewline = (await raf.readByte()) != 0x0a;
+      }
+    } finally {
+      await raf.close();
+    }
+  }
+
+  Future<void> _append(List<int> entry) async {
+    final File file = _file;
+    await _prepare();
+    List<int> bytes = entry;
+    if (_needsLeadingNewline) bytes = <int>[0x0a, ...entry];
+    try {
+      if (_size! + bytes.length > maxBytes) {
+        await _trim(entry.length);
+        bytes = entry;
+      }
+      await file.writeAsBytes(bytes, mode: FileMode.append, flush: true);
+      _size = _size! + bytes.length;
+      _needsLeadingNewline = false;
+    } catch (_) {
+      // Bytes may or may not have been written. Look at the file next time.
+      _size = null;
+      rethrow;
+    }
   }
 
   Future<void> _trim(int incoming) async {
@@ -134,10 +203,12 @@ class FileOperationLog implements OperationLog {
     );
     await tmp.rename(file.path);
     _size = total;
+    _needsLeadingNewline = false;
   }
 
   @override
   Future<List<LogEntry>> read({int? limit}) => _queue.run(() async {
+    if (limit != null && limit <= 0) return <LogEntry>[];
     final File file = _file;
     if (!await file.exists()) return <LogEntry>[];
     final List<String> lines = const LineSplitter().convert(

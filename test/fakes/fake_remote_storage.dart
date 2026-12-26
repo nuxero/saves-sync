@@ -44,6 +44,7 @@ class FakeRemoteStorage implements RemoteStorage {
       b.add(chunk);
       onProgress?.call(b.length);
     }
+    cancel?.throwIfCancelled();
     if (b.length != length) {
       throw StorageOtherError('Expected $length bytes, got ${b.length}.');
     }

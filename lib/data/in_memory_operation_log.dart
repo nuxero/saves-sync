@@ -25,6 +25,7 @@ class InMemoryOperationLog implements OperationLog {
 
   @override
   Future<List<LogEntry>> read({int? limit}) async {
+    if (limit != null && limit <= 0) return <LogEntry>[];
     final List<LogEntry> out = _entries.reversed.toList();
     return limit == null || limit >= out.length ? out : out.sublist(0, limit);
   }

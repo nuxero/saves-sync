@@ -166,6 +166,145 @@ void main() {
     });
   });
 
+  group('fake behavior that later specs rely on', () {
+    Stream<List<int>> bytes(List<int> b) => Stream.value(b);
+
+    test('FakeRemoteStorage reports sizes', () async {
+      final s = FakeRemoteStorage();
+      await s.upload(RelPath(['a']), bytes([1, 2, 3]), length: 3);
+      expect((await s.stat(RelPath(['a'])))!.size, 3);
+      expect((await s.list(RelPath.root)).single.size, 3);
+    });
+
+    test('a cancelled upload does not create the file', () async {
+      final s = FakeRemoteStorage();
+      final t = CancelToken();
+      await expectLater(
+        s.upload(
+          RelPath(['a']),
+          bytes([1]),
+          length: 1,
+          onProgress: (_) => t.cancel(),
+          cancel: t,
+        ),
+        throwsA(isA<StorageCancelled>()),
+      );
+      expect(await s.stat(RelPath(['a'])), isNull);
+    });
+
+    test('a cancelled upload does not replace an existing file', () async {
+      final s = FakeRemoteStorage();
+      await s.upload(RelPath(['a']), bytes([1]), length: 1);
+      final t = CancelToken();
+      await expectLater(
+        s.upload(
+          RelPath(['a']),
+          bytes([9, 9]),
+          length: 2,
+          onProgress: (_) => t.cancel(),
+          cancel: t,
+        ),
+        throwsA(isA<StorageCancelled>()),
+      );
+      expect((await s.stat(RelPath(['a'])))!.size, 1);
+    });
+
+    test('a file cannot be the parent of another path', () async {
+      final s = FakeRemoteStorage();
+      await s.upload(RelPath(['a']), bytes([1]), length: 1);
+      await expectLater(
+        s.upload(RelPath(['a', 'b']), bytes([1]), length: 1),
+        throwsA(isA<StorageException>()),
+      );
+      await s.upload(RelPath(['c']), bytes([1]), length: 1);
+      await expectLater(
+        s.rename(RelPath(['c']), RelPath(['a', 'b'])),
+        throwsA(isA<StorageException>()),
+      );
+      expect(await s.stat(RelPath(['c'])), isNotNull);
+    });
+
+    test('a folder cannot be moved into itself', () async {
+      final s = FakeRemoteStorage();
+      await s.createFolder(RelPath(['a']));
+      await s.createFolder(RelPath(['a', 'sub']));
+      await expectLater(
+        s.rename(RelPath(['a']), RelPath(['a', 'b'])),
+        throwsA(isA<StorageOtherError>()),
+      );
+      await expectLater(
+        s.rename(RelPath(['a']), RelPath(['a', 'sub', 'b'])),
+        throwsA(isA<StorageOtherError>()),
+      );
+      expect(await s.stat(RelPath(['a'])), isNotNull);
+      expect(await s.stat(RelPath(['a', 'sub'])), isNotNull);
+    });
+
+    test(
+      'a folder can be renamed to a sibling whose name starts the same',
+      () async {
+        final s = FakeRemoteStorage();
+        await s.createFolder(RelPath(['a']));
+        await s.rename(RelPath(['a']), RelPath(['ab']));
+        expect(await s.stat(RelPath(['ab'])), isNotNull);
+      },
+    );
+
+    test('changing a read buffer does not change the stored file', () async {
+      final s = FakeRemoteStorage();
+      await s.upload(RelPath(['a']), bytes([1, 2]), length: 2);
+      await for (final c in s.download(RelPath(['a']))) {
+        c[0] = 9;
+      }
+      final out = <int>[];
+      await for (final c in s.download(RelPath(['a']))) {
+        out.addAll(c);
+      }
+      expect(out, [1, 2]);
+
+      final fa = FakeFolderAccess();
+      const root = FolderRef('/r');
+      final sink = await fa.openWrite(root, RelPath(['f']));
+      sink.add([1]);
+      await sink.close();
+      await for (final c in fa.openRead(root, RelPath(['f']))) {
+        c[0] = 9;
+      }
+      await for (final c in fa.openRead(root, RelPath(['f']))) {
+        expect(c, [1]);
+      }
+    });
+
+    test('openWrite checks the path before returning a sink', () async {
+      final fa = FakeFolderAccess();
+      const root = FolderRef('/r');
+      await expectLater(
+        fa.openWrite(root, RelPath(['missing', 'f'])),
+        throwsA(isA<StorageNotFound>()),
+      );
+      final sink = await fa.openWrite(root, RelPath(['file']));
+      await sink.close();
+      await expectLater(
+        fa.openWrite(root, RelPath(['file', 'f'])),
+        throwsA(isA<StorageOtherError>()),
+      );
+      await fa.createFolder(root, RelPath(['dir']));
+      await expectLater(
+        fa.openWrite(root, RelPath(['dir']), overwrite: true),
+        throwsA(isA<StorageOtherError>()),
+      );
+    });
+
+    test('walk of an empty root with a cancelled token throws', () async {
+      final fa = FakeFolderAccess();
+      final t = CancelToken()..cancel();
+      await expectLater(
+        fa.walk(const FolderRef('/empty'), cancel: t).toList(),
+        throwsA(isA<StorageCancelled>()),
+      );
+    });
+  });
+
   group('FakeSecretStore', () {
     test('write, read, overwrite, delete, delete when absent', () async {
       final s = FakeSecretStore();

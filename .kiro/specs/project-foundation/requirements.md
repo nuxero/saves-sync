@@ -38,7 +38,7 @@ Each requirement uses EARS wording. "Traces to" names the source requirement in 
 
 3.1 THE `normalizeDeviceName` function SHALL convert the letters `A-Z` to lowercase and SHALL NOT trim, remove or convert any other character. Conversion SHALL be ASCII-only so that every Dart runtime gives the same result. (Traces to: 1.2)
 3.2 THE `validateDeviceName` function SHALL accept a name of 1 to 24 characters from `a-z`, `0-9` and `-`, after normalization, and SHALL return a typed error (empty, too long, invalid characters) with a plain-language message otherwise. (Traces to: 1.2)
-3.3 THE invalid-characters message SHALL name the offending characters.
+3.3 THE invalid-characters message SHALL name the offending characters. Characters that are invisible or look like a space (zero-width, no-break space, controls, combining marks, byte order mark) SHALL be shown by code point, such as `U+200B`.
 3.4 Both functions SHALL be pure.
 
 ### F4. Game folder name rule
@@ -70,10 +70,11 @@ Each requirement uses EARS wording. "Traces to" names the source requirement in 
 6.2 THE storage location SHALL be the platform's per-app persistent data directory, which survives app updates on Android and in Flatpak and AppImage. (Traces to: 11.4)
 6.3 THE config file SHALL carry a schema version. THE loader SHALL migrate older versions and SHALL refuse, without overwriting, a file with a newer version than the app knows.
 6.4 WHEN the config file is missing, THE app SHALL start with empty config (first run).
-6.5 WHEN the config file is unreadable or corrupt, THE app SHALL keep a copy named `config.json.corrupt-<UTC timestamp>`, log the event, and start with empty config.
+6.5 WHEN the config file is unreadable or corrupt (including model data that does not decode), THE app SHALL keep a copy named `config.json.corrupt-<UTC timestamp>`, log the event, and start with empty config. WHEN the copy cannot be made, THE app SHALL NOT start with empty config and SHALL report the error, so that the original file is never overwritten.
 6.6 WRITES SHALL be atomic: a crash during a write SHALL leave either the old file or the new file, never a partial one.
-6.7 THE config repository SHALL serialize concurrent writes.
+6.7 THE config repository SHALL serialize concurrent writes, and every write SHALL use its own temporary file, so that two app instances cannot corrupt the file.
 6.8 THE config repository SHALL be defined as an interface in `domain` and implemented in `data`, and an in-memory implementation SHALL exist for tests.
+6.9 EVERY new persisted field SHALL come with a `schemaVersion` bump and a migration, so that an older app refuses the file instead of erasing the new fields.
 
 ### F7. Operation log
 
@@ -86,6 +87,8 @@ Each requirement uses EARS wording. "Traces to" names the source requirement in 
 7.5 THE logger SHALL write the same redacted text it was given to any secondary sink (such as console). Nothing SHALL be printed unredacted.
 7.6 A logging failure (disk full, unwritable file) SHALL NOT throw into the calling operation.
 7.7 Concurrent appends SHALL NOT interleave or corrupt entries.
+7.8 EACH encoded entry SHALL fit within the smaller of 8,192 bytes and half of the cap; longer messages and fields SHALL be shortened. Redaction SHALL run before any shortening.
+7.9 WHEN the log file ends in a half-written line, THE logger SHALL start the next entry on a new line.
 
 ### F8. First run and settings screens
 

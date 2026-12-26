@@ -28,6 +28,7 @@ class JsonConfigRepository implements ConfigRepository {
   final DateTime Function() _now;
   final Future<void> Function(File from, String to) _rename;
   final AsyncQueue _queue = AsyncQueue();
+  static int _tmpCounter = 0;
 
   JsonConfigRepository(
     this.directory, {
@@ -40,7 +41,11 @@ class JsonConfigRepository implements ConfigRepository {
        _rename = renameFile ?? ((File f, String to) async => f.rename(to));
 
   File get _file => File('${directory.path}/$fileName');
-  File get _tmp => File('${directory.path}/$fileName.tmp');
+
+  /// A unique name per write, so two processes (the Linux runner allows
+  /// several app instances) never share a temporary file.
+  File get _tmp =>
+      File('${directory.path}/$fileName.$pid.${_tmpCounter++}.tmp');
 
   @override
   Future<AppConfig> load() => _queue.run(_load);
@@ -116,11 +121,9 @@ class JsonConfigRepository implements ConfigRepository {
         '${t.year.toString().padLeft(4, '0')}${two(t.month)}${two(t.day)}'
         'T${two(t.hour)}${two(t.minute)}${two(t.second)}Z';
     final String copy = '${directory.path}/$fileName.corrupt-$stamp';
-    try {
-      await _file.copy(copy);
-    } on FileSystemException {
-      // Keep going; starting empty matters more than the copy.
-    }
+    // If the copy fails, let the error out: starting empty and saving would
+    // overwrite the only copy of the user's settings.
+    await _file.copy(copy);
     await log?.add(
       LogLevel.error,
       'config.load',
@@ -144,6 +147,15 @@ class JsonConfigRepository implements ConfigRepository {
     } finally {
       await raf.close();
     }
-    await _rename(tmp, _file.path);
+    try {
+      await _rename(tmp, _file.path);
+    } catch (_) {
+      try {
+        await tmp.delete();
+      } on FileSystemException {
+        // Best effort.
+      }
+      rethrow;
+    }
   }
 }

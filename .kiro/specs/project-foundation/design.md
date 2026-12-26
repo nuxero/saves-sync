@@ -65,11 +65,11 @@ class SnapshotName { final DateTime timestamp /* UTC, whole seconds */; final St
 
 Decisions:
 - A sealed class makes the type-specific fields non-nullable and makes `switch` exhaustive in later specs. JSON has a `"type"` discriminator (`"webdav"`, `"storageFolder"`).
-- `WebDavRemote` has no password field. The password lives in `SecretStore`, keyed by `Remote.id`. The TLS-trust setting (R2.8) is added by `webdav-remote` as a new optional JSON field; the loader ignores unknown fields on read, and `fromJson` takes defaults for absent ones, so no schema bump is needed for additive fields.
+- `WebDavRemote` has no password field. The password lives in `SecretStore`, keyed by `Remote.id`. The TLS-trust setting (R2.8) is added by `webdav-remote` as a new optional JSON field. **Rule: every new persisted field bumps `schemaVersion`** (with a migration that adds the default). The loader ignores unknown keys and does not write them back, so an older app that accepted a newer file would erase the new fields on its next save. The bump makes an older app refuse the file with `ConfigTooNewException` instead (section 4.3, step 3).
 - The folder locator is an opaque string so that `folder-access` decides its meaning (a path on Linux, a tree URI on Android). `domain` does not parse it.
 - `Game.targetFolder` is per device, which matches the requirement that configuration is not shared.
-- IDs are strings, so a game's `remoteId` survives remote edits. The model layer does not enforce that `remoteId` exists; `AppConfig` validation on load drops nothing but logs an "orphan game" warning (the UI in `controller-ui` shows it as needing attention).
-- Fields for last push/pull times, applied snapshot (R5.13) and local backup count (R6.2) are NOT added now. `sync-engine` adds them as optional fields (additive, no migration).
+- IDs are strings, so a game's `remoteId` survives remote edits. The model layer does not enforce that `remoteId` exists; a game whose remote is missing is loaded as it is. Detecting it and showing the "needs attention" state belongs to `controller-ui`.
+- Fields for last push/pull times, applied snapshot (R5.13) and local backup count (R6.2) are NOT added now. `sync-engine` adds them as optional fields, with a schema version bump and a migration (see the rule above).
 
 ## 3. Naming rules (pure functions, `lib/domain/rules/`)
 
@@ -116,7 +116,7 @@ List<SnapshotName> sortNewestFirst(Iterable<SnapshotName> names);
 ```
 
 - Format: `YYYY-MM-DD_HH-MM-SS_<device>`, zero-padded, built from `timestamp.toUtc()`. No colons, spaces or other characters that FAT, exFAT or NTFS reject (R10.8). The longest name is 19 + 1 + 24 = 44 characters, and `.partial-` adds 9, so 53, well under any file-system limit.
-- Parsing uses one anchored regex `^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_([a-z0-9-]{1,24})$` with `\d` limited to ASCII (`[0-9]`, since Dart's `\d` is ASCII-only already, but the test pins it for full-width digits). Then it builds `DateTime.utc(...)` and compares the components back, which rejects 30 February, month 13, hour 24 and second 60 (Dart would otherwise roll them over). Year `0000` is rejected (year must be 1 to 9999).
+- Parsing uses one anchored regex `^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_([a-z0-9-]{1,24})$` with `\d` limited to ASCII (`[0-9]`, since Dart's `\d` is ASCII-only already, but the test pins it for full-width digits). Then it builds `DateTime.utc(...)` and compares the components back, which rejects 30 February, month 13, hour 24 and second 60 (Dart would otherwise roll them over). Year `0000` is rejected (year must be 1 to 9999). The `SnapshotName` constructor rejects years outside 1 to 9999 with `ArgumentError`, so every name that can be built can also be parsed back.
 - A name starting with `.partial-` fails the main regex because of the leading `.`, so no special case is needed in `tryParse`. `PartialSnapshot.tryParse` strips exactly one `.partial-` prefix and parses the rest, so `.partial-.partial-<name>` returns null.
 - Sort: ascending key is `(timestamp, deviceName)` with `String.compareTo` (code-unit order, and names are ASCII). Newest first is the reversed list. Same-second snapshots from different devices therefore always sort the same on both devices, which is the requirement's goal. Same timestamp and same device name cannot exist on a remote (R4.7 rejects it); the comparator returns 0 for them.
 - Time handling: `format` truncates fractions rather than rounding, so a push at 12:00:05.999 is named `…12-00-05`. Local time input is converted via `toUtc()`. The function takes the timestamp as a parameter; it never reads the clock. A `Clock` abstraction is not introduced here; `sync-engine` passes `DateTime.now()`.
@@ -167,11 +167,11 @@ abstract interface class ConfigRepository {
 
 `update` is the normal path. It runs through a single-slot async queue (a chained `Future`), so two callers cannot lose each other's changes (F6.7).
 
-Write procedure: encode to `config.json.tmp` in the same directory, `flush` and close, then `File.rename` over `config.json` (atomic on POSIX, same file system). A leftover `.tmp` file from a crash is ignored and overwritten on the next write. Not `fsync`-ing the directory is accepted; the worst case is falling back to the previous file.
+Write procedure: encode to a temporary file in the same directory, `flush` and close, then `File.rename` over `config.json` (atomic on POSIX, same file system). The temporary name is unique per write (`config.json.<pid>.<counter>.tmp`), because the generated Linux runner uses `G_APPLICATION_NON_UNIQUE`, so two app instances can run at once and must not share a temp file. A failed rename deletes its temp file; one left by a crash is ignored. Unique names stop file corruption but not lost updates between two instances (each does read-modify-write inside its own queue). Making the app single-instance is left to a later spec. Not `fsync`-ing the directory is accepted; the worst case is falling back to the previous file.
 
 Load procedure:
 1. Missing file: return empty `AppConfig` (first run).
-2. Parse error or wrong top-level shape: copy to `config.json.corrupt-<yyyyMMddTHHmmssZ>`, log a warning, return empty config. The corrupt copy is left for the user. (Starting empty re-prompts for the device name, which is acceptable and visible.)
+2. Parse error, wrong top-level shape, or model data that does not decode (for example an unknown remote type): copy to `config.json.corrupt-<yyyyMMddTHHmmssZ>`, log an error, return empty config. The corrupt copy is left for the user. **If the copy fails, the error is thrown and nothing is returned or written**: starting empty and saving would overwrite the only copy of the user's settings. The app shows its load-error screen with a retry button. (Starting empty re-prompts for the device name, which is acceptable and visible.)
 3. `schemaVersion` greater than the app's: throw `ConfigTooNewException`. The UI shows "This config was written by a newer version of the app" and does not write. This prevents a downgrade from erasing data.
 4. `schemaVersion` lower: run migrations `migrate[n]` in order, write the result back, keep the pre-migration file as `config.json.v<n>.bak`. Version 1 is the first schema, so the migration table starts empty but the mechanism and a test with a fake v0 exist.
 5. Unknown JSON keys are ignored on read and are not preserved on write (accepted; downgrades are refused by step 3).
@@ -200,7 +200,10 @@ The interface lives in `domain` and is the only logging API other code uses. Cal
 - File `operations.log` in the same app support directory. One JSON object per line.
 - Cap: `maxBytes = 1,000,000` (below 1 MB under either the decimal or the 1 MiB reading, so R10.5 holds in both).
 - On `add`: encode the line (UTF-8), and if `currentSize + line.length > maxBytes`, rewrite the file to a temp file keeping the newest lines until the total is at most 80% of the cap, then rename it over the log and append. Trimming to 80% avoids rewriting on every append. Whole lines only, so no entry is cut.
-- A single entry longer than 8,192 bytes after encoding has its message truncated with `…`, so one entry can never exceed the cap.
+- An encoded entry never exceeds the smaller of 8,192 bytes and half of `maxBytes`. The logger tries smaller forms in turn (full, message cut to 1,000 characters without fields, 200, 20, and a bare entry) until one fits. `maxBytes` below 512 is rejected with `ArgumentError`.
+- Before the first append, the logger checks whether the file ends with a newline. A crash can leave a half-written line; the next entry then starts on a fresh line and is not lost with the fragment.
+- When an append fails, the cached file size is dropped and re-read on the next call.
+- `read(limit: n)` returns an empty list for `n <= 0`.
 - Appends go through the same async queue as config writes (F7.7), so lines cannot interleave.
 - `read` skips lines that fail to parse (for example a half-written last line after a crash) instead of failing.
 - Failure of any file operation is caught, written once to `stderr` through the redaction function, and swallowed (F7.6).
@@ -217,7 +220,9 @@ The interface lives in `domain` and is the only logging API other code uses. Cal
    - `password=value`, `token: value`, `secret=value` and `api_key=value` pairs (key kept, value replaced).
 3. A `redact` test table covers each pattern, case variants, multiple matches in one string, and strings that must stay unchanged (for example the word "password" inside a sentence with no `=` or `:` after it).
 
-Implementation notes: inputs are cut to fixed lengths (message 2,000 characters, field value 500, at most 16 fields) before redaction, so redaction never runs on huge strings. A secret cut in half still matches because the patterns match on the key side. An early draft of the key=value pattern had a `[\w-]*` prefix that took minutes on a 500,000-character message; the prefix was removed.
+Implementation notes: raw input longer than 16,384 characters is cut before redaction, so the regular expressions never run on huge strings. When something is cut, the last whitespace-separated token is dropped as well, because a half URL such as `https://user:pass` (no `@`) would not be recognized as a secret. Redaction runs first and the final length limits (message 2,000 characters, field value 500, key 64, at most 16 fields) are applied to the already redacted text, so cutting cannot expose anything. An earlier draft cut to the final limits before redaction; a review showed that a URL cut between the password and the `@` leaked the password. An early draft of the key=value pattern also had a `[\w-]*` prefix that took minutes on a 500,000-character message; the prefix was removed.
+
+Known limit: a bare short `Basic` credential outside an `Authorization:` header (for example `Basic dTpw`, 4 characters) is not redacted, because matching it would also redact ordinary text such as "Basic settings". The header form is always redacted.
 
 Defense in depth, since text redaction cannot catch everything:
 - The data model has no password field (F2.3), and `SecretStore` is the only place a password value exists.

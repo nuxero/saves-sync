@@ -58,7 +58,7 @@ abstract interface class OperationLog {
     Map<String, String> fields,
   });
 
-  /// Entries newest first.
+  /// Entries newest first. A [limit] of zero or less returns an empty list.
   Future<List<LogEntry>> read({int? limit});
 }
 

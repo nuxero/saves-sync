@@ -27,6 +27,22 @@ class FakeTree {
   _Node _need(RelPath p) =>
       _find(p) ?? (throw StorageNotFound('Not found: $p'));
 
+  static bool _isUnder(RelPath p, RelPath ancestor) =>
+      p.segments.length > ancestor.segments.length &&
+      Iterable<int>.generate(ancestor.segments.length)
+          .every((int i) => p.segments[i] == ancestor.segments[i]);
+
+  /// Throws what `putFile` would throw, without writing. For `openWrite`.
+  void checkWritable(RelPath p) {
+    final RelPath? parent = p.parent;
+    if (parent == null) throw const StorageOtherError('Cannot write the root');
+    final _Node pn = _need(parent);
+    if (!pn.isDir) throw StorageOtherError('Not a folder: $parent');
+    if (pn.children[p.name]?.isDir ?? false) {
+      throw StorageOtherError('Is a folder: $p');
+    }
+  }
+
   bool exists(RelPath p) => _find(p) != null;
   bool isDir(RelPath p) => _find(p)?.isDir ?? false;
   int? size(RelPath p) {
@@ -58,6 +74,7 @@ class FakeTree {
     final RelPath? parent = p.parent;
     if (parent == null) throw const StorageOtherError('Cannot write the root');
     final _Node pn = _need(parent);
+    if (!pn.isDir) throw StorageOtherError('Not a folder: $parent');
     final _Node? existing = pn.children[p.name];
     if (existing != null && existing.isDir) {
       throw StorageOtherError('Is a folder: $p');
@@ -68,7 +85,7 @@ class FakeTree {
   Uint8List read(RelPath p) {
     final _Node n = _need(p);
     if (n.isDir) throw StorageOtherError('Is a folder: $p');
-    return n.bytes;
+    return Uint8List.fromList(n.bytes);
   }
 
   void rename(RelPath from, RelPath to) {
@@ -79,6 +96,10 @@ class FakeTree {
       throw const StorageOtherError('Cannot rename the root');
     }
     final _Node dest = _need(toParent);
+    if (!dest.isDir) throw StorageOtherError('Not a folder: $toParent');
+    if (_isUnder(to, from)) {
+      throw StorageOtherError('Cannot move $from into itself.');
+    }
     if (dest.children.containsKey(to.name)) {
       throw StorageAlreadyExists('Already exists: $to');
     }

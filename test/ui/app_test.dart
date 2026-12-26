@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +15,18 @@ class FailingUpdateRepository extends InMemoryConfigRepository {
   @override
   Future<AppConfig> update(AppConfig Function(AppConfig current) change) =>
       Future<AppConfig>.error(Exception('disk full'));
+}
+
+/// Holds every update until [release] is called.
+class SlowUpdateRepository extends InMemoryConfigRepository {
+  final Completer<void> release = Completer<void>();
+  SlowUpdateRepository(super.initial);
+
+  @override
+  Future<AppConfig> update(AppConfig Function(AppConfig current) change) async {
+    await release.future;
+    return super.update(change);
+  }
 }
 
 Future<void> pumpApp(
@@ -195,6 +209,31 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(BackButton), findsNothing);
+    });
+
+    testWidgets('a slow save does not close a Settings screen opened later', (
+      t,
+    ) async {
+      final repo = SlowUpdateRepository(named('laptop'));
+      await pumpApp(t, repo);
+      await openSettings(t);
+      await t.enterText(nameField, 'first');
+      await t.pump();
+      await t.tap(saveSettings);
+      await t.pump();
+      // Leave while the save runs, then open Settings again and type.
+      await t.tap(find.byType(BackButton));
+      await t.pumpAndSettle();
+      await openSettings(t);
+      await t.enterText(nameField, 'typing');
+      await t.pump();
+
+      repo.release.complete();
+      await t.pumpAndSettle();
+
+      expect(find.text('Settings'), findsOneWidget);
+      expect(t.widget<TextField>(nameField).controller!.text, 'typing');
+      expect((await repo.load()).device.deviceName, 'first');
     });
 
     testWidgets('a save failure keeps the screen open', (t) async {

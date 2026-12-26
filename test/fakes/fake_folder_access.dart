@@ -21,6 +21,7 @@ class FakeFolderAccess implements FolderAccess {
 
   @override
   Stream<FolderEntry> walk(FolderRef root, {CancelToken? cancel}) async* {
+    cancel?.throwIfCancelled();
     for (final (RelPath p, bool d, int? s) in _tree(root).walk(RelPath.root)) {
       cancel?.throwIfCancelled();
       yield FolderEntry(
@@ -43,6 +44,7 @@ class FakeFolderAccess implements FolderAccess {
     bool overwrite = false,
   }) async {
     final FakeTree t = _tree(root);
+    t.checkWritable(file);
     if (!overwrite && t.exists(file)) {
       throw StorageAlreadyExists('Already exists: $file');
     }

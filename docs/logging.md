@@ -1,6 +1,6 @@
 # Logging rules
 
-The operation log (`OperationLog`, stored in `operations.log` in the app data folder) records what ran, when, and the result. The user can view it in the app. It is capped at 1,000,000 bytes: when full, the oldest whole entries are dropped first.
+The operation log (`OperationLog`, stored in `operations.log` in the app data folder) records what ran, when, and the result. It has a read API (newest first) for the log viewer that `controller-ui` will add; there is no viewer yet. It is capped at 1,000,000 bytes: when full, the oldest whole entries are dropped first.
 
 ## Never log secrets (R9.3)
 
@@ -20,6 +20,8 @@ Passwords and authorization headers must never reach the log, an error message o
 - `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` header text, `Bearer` tokens and `Basic` credentials are replaced;
 - `user:password@` in URLs is replaced;
 - `password=value`, `token=value`, `secret=value` and `api_key=value` pairs in text are replaced.
+
+Redaction runs before any shortening, so cutting a long value can never expose a secret. A bare `Basic` credential shorter than 8 characters outside an `Authorization:` header is not redacted, because the pattern would also hit ordinary text such as "Basic settings".
 
 This is a second line of defense. Pattern matching cannot catch every secret, so the rules above come first.
 

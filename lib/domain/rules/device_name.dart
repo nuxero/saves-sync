@@ -93,14 +93,29 @@ final class DeviceNameInvalidChars extends DeviceNameError {
   int get hashCode => Object.hashAll(characters);
 }
 
+/// Characters that show nothing or look like a space, so quoting them would
+/// leave the user guessing: controls, spaces, zero-width and formatting
+/// characters, variation selectors, combining marks, BOM and tag characters.
+bool _isInvisible(int r) =>
+    r <= 0x20 ||
+    (r >= 0x7f && r <= 0xa0) ||
+    r == 0xad ||
+    (r >= 0x300 && r <= 0x36f) ||
+    r == 0x61c ||
+    r == 0x1680 ||
+    (r >= 0x180b && r <= 0x180f) ||
+    (r >= 0x2000 && r <= 0x200f) ||
+    (r >= 0x2028 && r <= 0x202f) ||
+    (r >= 0x205f && r <= 0x206f) ||
+    r == 0x3000 ||
+    (r >= 0xfe00 && r <= 0xfe0f) ||
+    r == 0xfeff ||
+    (r >= 0xe0000 && r <= 0xe0fff);
+
 String _describe(String char) {
   if (char == ' ') return 'space';
   final int rune = char.runes.first;
-  final bool printable =
-      rune > 0x20 && rune != 0x7f && !(rune >= 0x80 && rune < 0xa0);
-  // Combining marks and other invisible characters are shown by code point.
-  final bool combining = rune >= 0x300 && rune <= 0x36f;
-  if (!printable || combining) {
+  if (_isInvisible(rune)) {
     return 'U+${rune.toRadixString(16).toUpperCase().padLeft(4, '0')}';
   }
   return '"$char"';

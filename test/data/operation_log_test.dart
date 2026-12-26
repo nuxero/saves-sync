@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:save_sync/data/file_operation_log.dart';
+import 'package:save_sync/data/in_memory_operation_log.dart';
 import 'package:save_sync/domain/operation_log.dart';
 
 void main() {
@@ -144,6 +145,14 @@ void main() {
     });
   });
 
+  test('in-memory log: limit of zero or less returns nothing', () async {
+    final log = InMemoryOperationLog();
+    await log.add(LogLevel.info, 'op', 'a');
+    expect(await log.read(limit: 0), isEmpty);
+    expect(await log.read(limit: -3), isEmpty);
+    expect(await log.read(limit: 5), hasLength(1));
+  });
+
   group('FileOperationLog', () {
     late Directory dir;
     setUp(() => dir = Directory.systemTemp.createTempSync('log_test'));
@@ -268,6 +277,97 @@ void main() {
       final missing = Directory('${dir.path}/gone/deeper');
       await FileOperationLog(missing).add(LogLevel.info, 'op', 'x');
       expect(await FileOperationLog(missing).read(), isEmpty);
+    });
+
+    test('a secret that straddles the input cut is still not logged', () async {
+      // The cut at 16,384 characters lands inside the URL's password.
+      final value = '${'x ' * 8185}https://u:SECRETPW@host/path';
+      final log = FileOperationLog(dir);
+      await log.add(LogLevel.error, 'op', value, fields: {'url': value});
+      final text = file().readAsStringSync();
+      expect(text, isNot(contains('SECR')));
+      expect(text, isNot(contains('PW')));
+    });
+
+    test(
+      'a secret late in a long but not cut value is still redacted',
+      () async {
+        final value = '${'x ' * 242}https://u:SECRETPW@host';
+        final log = FileOperationLog(dir);
+        await log.add(LogLevel.error, 'op', 'm', fields: {'url': value});
+        expect(file().readAsStringSync(), isNot(contains('SECRET')));
+      },
+    );
+
+    test('huge input is handled quickly', () async {
+      final log = FileOperationLog(dir);
+      final sw = Stopwatch()..start();
+      await log.add(
+        LogLevel.info,
+        'op',
+        'a.' * 400000,
+        fields: {'k': 'y' * 600000},
+      );
+      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
+    });
+
+    test(
+      'a crash fragment without a newline does not swallow the next entry',
+      () async {
+        file().writeAsStringSync('{"t":"2025');
+        final log = FileOperationLog(dir);
+        await log.add(LogLevel.info, 'app.start', 'first after crash');
+        await log.add(LogLevel.info, 'op', 'second');
+        expect((await log.read()).map((e) => e.message), [
+          'second',
+          'first after crash',
+        ]);
+      },
+    );
+
+    test('a file that ends with a newline gets no extra blank line', () async {
+      await FileOperationLog(dir).add(LogLevel.info, 'op', 'a');
+      await FileOperationLog(dir).add(LogLevel.info, 'op', 'b');
+      expect(file().readAsLinesSync(), hasLength(2));
+    });
+
+    test('an entry never exceeds a small cap', () async {
+      final log = FileOperationLog(dir, maxBytes: 600);
+      for (var i = 0; i < 20; i++) {
+        await log.add(
+          LogLevel.info,
+          'op$i',
+          'z' * 2000,
+          fields: {'k': 'v' * 400},
+        );
+        expect(file().lengthSync(), lessThanOrEqualTo(600));
+      }
+      expect((await log.read()).first.operation, 'op19');
+    });
+
+    test('a cap that is too small is rejected', () {
+      expect(() => FileOperationLog(dir, maxBytes: 100), throwsArgumentError);
+      expect(() => FileOperationLog(dir, maxBytes: 0), throwsArgumentError);
+    });
+
+    test('limit of zero or less returns nothing', () async {
+      final log = FileOperationLog(dir);
+      await log.add(LogLevel.info, 'op', 'a');
+      expect(await log.read(limit: 0), isEmpty);
+      expect(await log.read(limit: -1), isEmpty);
+      expect(await log.read(limit: 1), hasLength(1));
+    });
+
+    test('keeps working after a failed append', () async {
+      final log = FileOperationLog(dir);
+      await log.add(LogLevel.info, 'op', 'before');
+      // Make appends fail: replace the file by a folder.
+      file().deleteSync();
+      Directory(file().path).createSync();
+      await log.add(LogLevel.info, 'op', 'lost');
+      Directory(file().path).deleteSync();
+      await log.add(LogLevel.info, 'op', 'after');
+      expect((await log.read()).map((e) => e.message), ['after']);
     });
 
     test(
