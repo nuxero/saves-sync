@@ -364,7 +364,7 @@ jobs:
 ```
 - Actions are pinned to major version tags (`actions/checkout@v4`, `subosito/flutter-action@v2`, `actions/setup-java@v4`). Pinning by commit SHA is a hardening option left for the `packaging` spec's release workflow.
 - Permissions: `contents: read` only.
-- Debug artifacts are not uploaded (not requested).
+- Debug builds are uploaded as artifacts (`save-sync-linux-x64-debug`, a tar.gz that keeps the executable bit, and `save-sync-android-debug`, the APK) with 14 days retention, so a reviewer can install them. Release builds and signing belong to the `packaging` spec.
 - `analysis_options.yaml` includes `flutter_lints` and adds `prefer_final_locals`, `always_declare_return_types`, `avoid_print`, `unawaited_futures`, and treats `invalid_annotation_target` as error. `avoid_print` backs the "nothing is printed unredacted" rule.
 
 ## 9. Decisions (all confirmed by the owner)

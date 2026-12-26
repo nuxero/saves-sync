@@ -47,6 +47,14 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build linux --debug
+      # tar keeps the executable bit, which upload-artifact would drop.
+      - name: Pack Linux bundle
+        run: tar -czf save-sync-linux-x64-debug.tar.gz -C build/linux/x64/debug bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: save-sync-linux-x64-debug
+          path: save-sync-linux-x64-debug.tar.gz
+          retention-days: 14
 
   build-android:
     name: Android debug build
@@ -65,3 +73,8 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: save-sync-android-debug
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 14
