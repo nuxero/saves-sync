@@ -7,11 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 /// - domain: no other layer, no dart:io, no Flutter.
 /// - platform: domain only, no dart:io, no Flutter.
 /// - data: domain only (may use dart:io and plain packages), no Flutter.
+/// - adapters: domain and platform (may use dart:io and Flutter). Implements
+///   the platform interfaces. Only main.dart and tests import it.
 /// - ui and main.dart: anything.
 const Map<String, Set<String>> _allowedLayers = {
   'domain': {'domain'},
   'platform': {'domain', 'platform'},
   'data': {'domain', 'data'},
+  'adapters': {'domain', 'platform', 'adapters'},
   'ui': {'domain', 'data', 'platform', 'ui'},
 };
 
@@ -208,6 +211,42 @@ void main() {
         'lib/main.dart',
         "import 'ui/app.dart';\nimport 'data/x.dart';",
         false,
+      ),
+      (
+        'adapters imports platform, domain, dart:io and flutter',
+        'lib/adapters/a.dart',
+        "import '../platform/b.dart';\nimport '../domain/c.dart';\nimport 'dart:io';\nimport 'package:flutter/services.dart';",
+        false,
+      ),
+      (
+        'adapters imports data',
+        'lib/adapters/a.dart',
+        "import '../data/b.dart';",
+        true,
+      ),
+      (
+        'adapters imports ui',
+        'lib/adapters/a.dart',
+        "import '../ui/b.dart';",
+        true,
+      ),
+      (
+        'ui imports adapters',
+        'lib/ui/a.dart',
+        "import '../adapters/b.dart';",
+        true,
+      ),
+      (
+        'platform imports adapters',
+        'lib/platform/a.dart',
+        "import '../adapters/b.dart';",
+        true,
+      ),
+      (
+        'domain imports adapters (package)',
+        'lib/domain/a.dart',
+        "import 'package:save_sync/adapters/b.dart';",
+        true,
       ),
       ('unknown layer', 'lib/misc/a.dart', "import 'dart:async';", true),
       (

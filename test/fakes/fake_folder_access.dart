@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:save_sync/domain/rules/folder_overlap.dart';
 import 'package:save_sync/platform/folder_access.dart';
 import 'package:save_sync/platform/storage_common.dart';
 import 'package:save_sync/platform/storage_exception.dart';
@@ -33,8 +34,43 @@ class FakeFolderAccess implements FolderAccess {
   }
 
   @override
+  Future<List<FolderEntry>> list(
+    FolderRef root,
+    RelPath folder, {
+    CancelToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    return <FolderEntry>[
+      for (final (String name, bool d, int? s) in _tree(root).list(folder))
+        FolderEntry(
+          path: folder.child(name),
+          type: d ? EntryType.directory : EntryType.file,
+          size: s,
+        ),
+    ];
+  }
+
+  /// Relation returned by [compare] for pairs not listed in [relations].
+  FolderRelation defaultRelation = FolderRelation.disjoint;
+  final Map<(String, String), FolderRelation> relations =
+      <(String, String), FolderRelation>{};
+
+  @override
+  Future<FolderRelation> compare(FolderRef a, FolderRef b) async =>
+      relations[(a.locator, b.locator)] ?? defaultRelation;
+
+  @override
   Stream<List<int>> openRead(FolderRef root, RelPath file) async* {
-    yield _tree(root).read(file);
+    final Uint8List all = _tree(root).read(file);
+    // Chunks like the real implementations, never one big block.
+    const int chunk = 256 * 1024;
+    for (int i = 0; i < all.length; i += chunk) {
+      yield Uint8List.sublistView(
+        all,
+        i,
+        i + chunk > all.length ? all.length : i + chunk,
+      );
+    }
   }
 
   @override
@@ -90,6 +126,9 @@ class _Sink implements ByteSink {
 
   @override
   void add(List<int> data) => _buf.add(data);
+
+  @override
+  Future<void> flush() async {}
 
   @override
   Future<void> close() async => _tree.putFile(_path, _buf.takeBytes());

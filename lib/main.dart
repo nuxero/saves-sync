@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'adapters/folder_services.dart';
 import 'data/app_dirs.dart';
 import 'data/file_operation_log.dart';
 import 'data/json_config_repository.dart';
@@ -20,12 +21,15 @@ Future<void> main() async {
     secondarySink: kDebugMode ? (String line) => debugPrint(line) : null,
   );
   final JsonConfigRepository repo = JsonConfigRepository(dir, log: log);
+  final FolderServices folders = createFolderServices();
   await log.add(LogLevel.info, 'app.start', 'App started');
   runApp(
     ProviderScope(
       overrides: [
         configRepositoryProvider.overrideWithValue(repo),
         operationLogProvider.overrideWithValue(log),
+        folderAccessProvider.overrideWithValue(folders.access),
+        folderPickerProvider.overrideWithValue(folders.picker),
       ],
       child: const SaveSyncApp(),
     ),

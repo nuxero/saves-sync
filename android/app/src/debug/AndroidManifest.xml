@@ -4,4 +4,20 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+
+    <application>
+        <activity
+            android:name="dev.hectorzelaya.save_sync.saf.PickerTestActivity"
+            android:exported="false" />
+        <!-- Test documents provider (spec folder-access). Debug builds only. It is
+             not announced to the system picker (no DOCUMENTS_PROVIDER intent
+             filter), and only the system could call it from outside (it needs
+             MANAGE_DOCUMENTS). -->
+        <provider
+            android:name="dev.hectorzelaya.save_sync.saf.TestDocumentsProvider"
+            android:authorities="dev.hectorzelaya.save_sync.testdocs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS" />
+    </application>
 </manifest>

@@ -26,6 +26,13 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
     }
 
     buildTypes {
@@ -45,4 +52,19 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // JVM tests (run with `./gradlew testDebugUnitTest`).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+
+    // Emulator tests (run with `./gradlew connectedDebugAndroidTest`).
+    // The versions follow the `integration_test` plugin, which pins androidx.test
+    // 1.3.0 for the debug build.
+    androidTestImplementation("androidx.test:core:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.3.0")
+    androidTestImplementation("androidx.test.ext:junit:1.1.2")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.2.0")
 }

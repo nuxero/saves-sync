@@ -73,6 +73,11 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build apk --debug
+      # Kotlin tests on the JVM (Robolectric) and a compile check of the emulator
+      # tests. The emulator tests themselves run in android-instrumented.yml.
+      - name: Android unit tests and emulator test build
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest
       - uses: actions/upload-artifact@v4
         with:
           name: save-sync-android-debug
