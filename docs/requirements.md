@@ -100,6 +100,8 @@ Each requirement uses EARS wording: "WHEN <trigger>, THE app SHALL <response>".
 3.7 WHEN the app no longer has access to a target folder or a storage folder remote, THE app SHALL mark the game as needing attention and ask the user to pick the folder again.
 3.8 WHEN the user deletes a game, THE app SHALL delete only the local configuration and local backups for it. It SHALL NOT delete the target folder or any data on the remote.
 3.9 WHEN the user renames a label in a way that changes the game folder name, THE app SHALL warn that the game will no longer see snapshots stored under the old folder name.
+3.10 THE app SHALL reject a game whose target folder and storage folder remote overlap: the same folder, the target folder inside the remote, or the remote inside the target folder. THE app SHALL check this when the user saves the game and again before each push, pull and backup restore, because folders can change after setup. WHEN the check fails, THE app SHALL stop before reading or writing anything and tell the user which folders overlap.
+3.11 WHEN the app cannot decide whether two folders overlap, such as two Android system-picker folders whose locations it cannot compare, THE app SHALL treat them as overlapping.
 
 ### R4. Push
 
@@ -128,7 +130,7 @@ Each requirement uses EARS wording: "WHEN <trigger>, THE app SHALL <response>".
 5.6 BEFORE changing the target folder, THE app SHALL download the whole snapshot into a temporary folder in app storage and check the file sizes.
 5.7 BEFORE changing the target folder, THE app SHALL make a local backup of it (see R6).
 5.8 THE app SHALL make the target folder an exact copy of the snapshot. It SHALL add and overwrite files from the snapshot and delete local files and folders that the snapshot does not contain.
-5.9 BEFORE a pull, THE app SHALL show the user the snapshot it will apply and how many local files it will overwrite, add and delete, and ask for confirmation.
+5.9 BEFORE downloading, THE app SHALL list the snapshot's files on the remote, compare them with the target folder, and show the user the snapshot it will apply and how many local files it will overwrite, add and delete. It SHALL download only after the user confirms. The pull order is: check folder overlap (R3.10), list the snapshot, confirm, download and check (R5.6), back up (R5.7), apply (R5.8).
 5.10 WHEN the download fails or the user cancels during the download, THE app SHALL leave the target folder unchanged and delete the temporary folder.
 5.11 WHEN copying into the target folder fails partway, THE app SHALL restore the target folder from the local backup it just made, and report the result.
 5.12 THE app SHALL show progress and let the user cancel during the download step.
@@ -148,7 +150,7 @@ Each requirement uses EARS wording: "WHEN <trigger>, THE app SHALL <response>".
 **User story:** As a user, I want to limit how many snapshots each game keeps on the remote so that the remote doesn't fill up.
 
 7.1 Each game SHALL have a "keep last N snapshots" setting. The default SHALL be "keep all".
-7.2 WHEN N is set and a push succeeds, THE app SHALL delete the oldest snapshots of that game beyond N. It SHALL never delete the snapshot just pushed.
+7.2 WHEN N is set and a push succeeds, THE app SHALL keep the snapshot just pushed plus the newest N−1 other snapshots of that game, and delete the rest. This holds even when the new snapshot sorts as the oldest, for example after the user confirms a clock warning (R4.6). The app SHALL never delete the snapshot just pushed.
 7.3 THE app SHALL let the user delete a single snapshot from the snapshot list, after confirmation.
 7.4 THE app SHALL list partial snapshots older than 24 hours and let the user delete them.
 

@@ -74,6 +74,11 @@ Cover:
 - Streaming I/O only; never load whole files into memory (R10.1).
 - Detecting lost access and reporting it as a distinct error, so the UI can ask
   the user to pick the folder again (R3.7).
+- A folder overlap check between a target folder and a storage folder remote: the
+  same folder, or either one inside the other (R3.10). Define how this works for
+  Linux paths (resolve symlinks and Flatpak document portal paths first) and for
+  Android tree URIs (same volume and document ID prefix). When the app cannot
+  compare two folders, report them as overlapping (R3.11).
 - The storage folder remote: implement the remote storage interface on top of
   folder access, including rename for the `.partial-` step (R4.3).
 - The storage folder part of "Test connection" (R2.5).
@@ -148,14 +153,17 @@ Cover:
   and read-only access to the target folder (R4.10).
 - Snapshot listing (R5.1–R5.5): parse, filter, sort, default to the newest, and
   get file count and size, loaded after the list when that is slow.
-- Pull (R5.6–R5.13): download to a temporary folder in app storage and check it,
-  back up the target, compute a plan (files to overwrite, add, delete) for the
-  confirmation step, apply as an exact copy, restore from the backup if applying
-  fails, and record the applied snapshot.
+- Pull (R5.6–R5.13), in this order (R5.9): run the folder overlap check from
+  "folder-access" (R3.10), list the snapshot's files on the remote and compute a
+  plan (files to overwrite, add, delete), get the user's confirmation, download to
+  a temporary folder in app storage and check it, back up the target, apply as an
+  exact copy, restore from the backup if applying fails, and record the applied
+  snapshot. Run the overlap check before push and backup restore too.
 - Local backups (R6): store, keep the newest N per game, restore with the same
   rules as a pull, and check free space first (R6.4).
-- Remote retention (R7): keep last N after a successful push and never delete the
-  new snapshot, delete a single snapshot, and list and delete partial snapshots
+- Remote retention (R7): after a successful push, keep the new snapshot plus the
+  newest N−1 others, even when the new one sorts oldest because of clock skew
+  (R7.2); write this selection as a pure, unit-tested function; delete a single snapshot, and list and delete partial snapshots
   older than 24 hours.
 - Operation model: one operation at a time per game; progress as a stream (files
   and bytes); cancel tokens; results and errors as typed values the UI can show
