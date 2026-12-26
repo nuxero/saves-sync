@@ -43,6 +43,15 @@ class TestDocumentsProvider : DocumentsProvider() {
         /** A tree name whose queries throw FileNotFoundException (drive unplugged). */
         @Volatile var unpluggedTree: String? = null
 
+        /**
+         * A missing document is reported like the external storage provider
+         * does: IllegalArgumentException caused by FileNotFoundException.
+         */
+        @Volatile var missingAsIllegalArgument = true
+
+        /** The roots query needs a permission the app does not have. */
+        @Volatile var rootsDenied = false
+
         /** Free bytes reported for every tree, or null for "not reported". */
         @Volatile var availableBytes: Long? = 123_456_789L
 
@@ -54,6 +63,8 @@ class TestDocumentsProvider : DocumentsProvider() {
             revokedTree = null
             unpluggedTree = null
             availableBytes = 123_456_789L
+            missingAsIllegalArgument = true
+            rootsDenied = false
         }
     }
 
@@ -97,6 +108,7 @@ class TestDocumentsProvider : DocumentsProvider() {
     }
 
     override fun queryRoots(projection: Array<out String>?): Cursor {
+        if (Behavior.rootsDenied) throw SecurityException("Permission Denial: reading roots")
         val c = MatrixCursor(projection ?: arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_AVAILABLE_BYTES))
         // One root per tree that exists. The root ID is the tree name, like a volume.
         for (d in base.listFiles().orEmpty().filter { it.isDirectory }) {
@@ -113,7 +125,13 @@ class TestDocumentsProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
         val f = fileFor(documentId)
         if (!documentId.contains('/')) f.mkdirs() // a tree starts as an empty folder
-        if (!f.exists()) throw FileNotFoundException("Missing: $documentId")
+        if (!f.exists()) {
+            val missing = FileNotFoundException("Missing file for $documentId")
+            if (Behavior.missingAsIllegalArgument) {
+                throw IllegalArgumentException("Failed to determine if $documentId is child", missing)
+            }
+            throw missing
+        }
         return MatrixCursor(projection ?: DEFAULT_COLUMNS).also { row(it, f) }
     }
 

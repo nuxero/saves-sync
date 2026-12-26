@@ -108,9 +108,24 @@ class SafOps(private val resolver: ContentResolver) {
             resolver.query(docUri(tree, docId), DOC_COLUMNS, null, null, null)
         } catch (e: java.io.FileNotFoundException) {
             return null
+        } catch (e: IllegalArgumentException) {
+            // The external storage provider reports a missing document as
+            // "Failed to determine if <id> is child of <tree>", caused by a
+            // FileNotFoundException.
+            if (causedByNotFound(e)) return null
+            throw e
         }
         cursor?.use { c -> if (c.moveToFirst()) return toEntry(c) }
         return null
+    }
+
+    private fun causedByNotFound(e: Throwable): Boolean {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is java.io.FileNotFoundException) return true
+            c = c.cause
+        }
+        return e.message?.contains("Missing file") == true
     }
 
     private fun children(tree: Tree, parentId: String): List<SafEntry> {
@@ -132,8 +147,14 @@ class SafOps(private val resolver: ContentResolver) {
     private fun child(tree: Tree, parentId: String, name: String): SafEntry? {
         if (tree.isExternalStorage) {
             val id = if (parentId.endsWith(":")) parentId + name else "$parentId/$name"
-            val e = queryDoc(tree, id) ?: return null
-            if (e.name.equals(name, ignoreCase = true)) return e
+            val e = try {
+                queryDoc(tree, id) ?: return null
+            } catch (ex: SecurityException) {
+                throw ex
+            } catch (ex: Exception) {
+                null // the ID guess did not work; list the folder instead
+            }
+            if (e != null && e.name.equals(name, ignoreCase = true)) return e
         }
         val all = children(tree, parentId)
         return all.firstOrNull { it.name == name }
@@ -258,11 +279,18 @@ class SafOps(private val resolver: ContentResolver) {
         return guard(tree, "read the free space") {
             requireRoot(tree)
             val rootsUri = DocumentsContract.buildRootsUri(tree.authority)
-            val cursor = resolver.query(
-                rootsUri,
-                arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_AVAILABLE_BYTES),
-                null, null, null,
-            ) ?: return@guard null
+            // A tree grant does not cover the roots of the external storage
+            // provider (SecurityException). That is not lost access: the
+            // folder works, the provider just does not say how much is free.
+            val cursor = try {
+                resolver.query(
+                    rootsUri,
+                    arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_AVAILABLE_BYTES),
+                    null, null, null,
+                )
+            } catch (e: SecurityException) {
+                null
+            } ?: return@guard null
             cursor.use { c ->
                 while (c.moveToNext()) {
                     if (c.getString(0) == tree.volume) {

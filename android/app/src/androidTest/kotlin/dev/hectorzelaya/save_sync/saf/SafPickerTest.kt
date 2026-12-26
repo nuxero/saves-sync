@@ -36,7 +36,8 @@ import java.util.regex.Pattern
  * operations on the picked folder.
  *
  * The button texts are those of the AOSP picker on the emulator images used in
- * CI (API 29 and 34). A device with another picker may need other texts.
+ * CI: "Select" on Android 10, "Use this folder" later, then "Allow". A device
+ * with another picker may need other texts.
  */
 @RunWith(AndroidJUnit4::class)
 class SafPickerTest {
@@ -83,9 +84,9 @@ class SafPickerTest {
 
     private fun tapUseThisFolder() {
         val button = device.wait(
-            Until.findObject(By.text(Pattern.compile("(?i)use this folder")).clickable(true)),
+            Until.findObject(By.text(Pattern.compile("(?i)use this folder|select")).clickable(true)),
             20_000,
-        ) ?: fail("The picker showed no \"Use this folder\" button").let { return }
+        ) ?: fail("The picker showed no \"Use this folder\" or \"Select\" button").let { return }
         button.click()
     }
 
@@ -237,23 +238,25 @@ class SafPickerTest {
         assertEquals(1L, ops.stat(tree, p("a"))!!.size)
     }
 
-    @Test fun aFolderWithManyFilesListsQuicklyAndResolvesByDirectId() {
+    @Test fun aFolderWithManyFilesListsAndResolvesQuickly() {
         // Direct document IDs keep a lookup at one query per path part (design 5.4).
-        device.executeShellCommand(
-            "sh -c 'cd /sdcard/SaveSyncTest/$folderName && for i in \$(seq 1 2000); do echo x > f\$i; done'",
-        )
+        for (i in 1..1000) {
+            val w = ops.openWrite(tree, p("f$i"), false)
+            w.write(byteArrayOf(1))
+            w.commit()
+        }
         val start = System.nanoTime()
-        assertEquals(2000, ops.list(tree, emptyList()).size)
-        val r = ops.openRead(tree, p("f1999"))
-        r.close()
+        assertEquals(1000, ops.list(tree, emptyList()).size)
+        for (i in 990..1000) ops.openRead(tree, p("f$i")).close()
         val ms = (System.nanoTime() - start) / 1_000_000
-        assertTrue("took $ms ms", ms < 20_000)
+        assertTrue("took $ms ms", ms < 10_000)
     }
 
-    @Test fun freeSpaceIsReportedForTheVolume() {
+    @Test fun freeSpaceIsUnknownOrPositiveButNeverLostAccess() {
+        // The external storage provider does not let a tree grant read its
+        // roots, so null is the expected answer here (design 5.5).
         val free = ops.freeSpace(tree)
-        assertNotNull(free)
-        assertTrue(free!! > 0)
+        if (free != null) assertTrue(free > 0)
     }
 
     @Test fun aDeletedRootIsLostAccessNotMissingFile() {

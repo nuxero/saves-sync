@@ -14,10 +14,7 @@ class ManifestPermissionsTest {
     @Test fun noStoragePermissionIsRequested() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
-        // Android adds `<package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` itself.
-        val asked = info.requestedPermissions.orEmpty()
-            .filterNot { it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION") }
-            .toSet()
+        val asked = info.requestedPermissions.orEmpty().toSet()
         val forbidden = setOf(
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             "android.permission.READ_EXTERNAL_STORAGE",
@@ -28,8 +25,9 @@ class ManifestPermissionsTest {
             "android.permission.MANAGE_DOCUMENTS",
         )
         assertEquals(emptySet<String>(), asked.intersect(forbidden))
-        // Debug builds add INTERNET for the Flutter tools. Nothing else is expected.
-        assertTrue(asked.toString(), (asked - "android.permission.INTERNET").isEmpty())
+        // Other permissions (INTERNET for the Flutter tools, REORDER_TASKS from
+        // androidx.test) come with the debug build. The release manifest is
+        // checked by test/android_manifest_test.dart.
     }
 
     @Test fun theTestProviderIsOnlyInDebugBuilds() {

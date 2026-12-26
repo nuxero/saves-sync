@@ -383,6 +383,19 @@ class SafOpsTest {
         assertEquals(123_456_789L, ops.freeSpace(root))
     }
 
+    @Test fun aDeniedRootsQueryIsNullNotLostAccess() {
+        TestDocumentsProvider.Behavior.rootsDenied = true
+        assertNull(ops.freeSpace(root))
+    }
+
+    @Test fun missingDocumentsReportedAsFileNotFoundAlsoWork() {
+        TestDocumentsProvider.Behavior.missingAsIllegalArgument = false
+        assertNull(ops.stat(root, p("nope")))
+        write("a", byteArrayOf(1))
+        ops.createFolder(root, p("d"))
+        assertArrayEquals(byteArrayOf(1), read("a"))
+    }
+
     @Test fun freeSpaceIsNullWhenTheProviderDoesNotSay() {
         TestDocumentsProvider.Behavior.availableBytes = null
         assertNull(ops.freeSpace(root))

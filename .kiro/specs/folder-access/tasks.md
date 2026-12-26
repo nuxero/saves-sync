@@ -51,13 +51,13 @@ Order matters: each task builds on the previous ones and leaves `flutter analyze
   - `integration_test/folder_access_android_test.dart`, `SafPickerTest`, `ManifestPermissionsTest`, `test/android_manifest_test.dart`.
   - `.github/workflows/android-instrumented.yml`, and the JVM tests and the compile check in the `build-android` job of `ci.yml`.
   - _Requirements: FA4.5, FA13.2_
-  - The first CI run of the emulator tests failed in `androidTest` for setup reasons (old `androidx.test` 1.3.0 from the `integration_test` plugin; a permission assertion that did not allow the one Android adds itself). Fixed by raising the debug `androidx.test` versions. The Dart integration tests passed on both APIs in that run. `test/android_manifest_test.dart` runs here.
+  - The first CI run of the emulator tests failed in `androidTest` for setup reasons (old `androidx.test` 1.3.0 from the `integration_test` plugin; a permission assertion that did not allow the one Android adds itself). Fixed by raising the debug `androidx.test` versions. The Dart integration tests passed on both APIs in that run. The second run reached the real picker and found two bugs against the real external storage provider: a missing child is reported as `IllegalArgumentException` (every create failed), and the roots query is refused to a tree grant (`freeSpace` reported lost access). Both fixed, with matching switches in `TestDocumentsProvider` and JVM tests. It also showed that the Android 10 picker button says "Select". `test/android_manifest_test.dart` runs here.
 
 - [x] 10. Documentation
   - `docs/manual-tests/folder-access.md` (USB OTG, AppImage, Flatpak, Steam Deck). README: layers, dependencies, how to run each test layer. Design decisions D1 to D7 recorded.
   - _Requirements: FA13.3, FA13.4_
 
 - [ ] 11. Final check on CI and hardware
-  - Open the pull request. Confirm `ci.yml` and `android-instrumented.yml` pass (API 29 and 34). Fix the button texts in `SafPickerTest` if the emulator picker differs.
+  - Open the pull request. Confirm `ci.yml` and `android-instrumented.yml` pass (API 29 and 34). 
   - Run `docs/manual-tests/folder-access.md` sections A, C and D at least once and record the results in the pull request. Decide D4 and the volume-root question from the results.
   - _Requirements: all_
