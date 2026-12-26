@@ -1,0 +1,16 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - linux/**
+  errors:
+    invalid_annotation_target: error
+
+linter:
+  rules:
+    - prefer_final_locals
+    - always_declare_return_types
+    - avoid_print
+    - unawaited_futures
