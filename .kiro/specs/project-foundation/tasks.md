@@ -8,7 +8,7 @@ Order matters: each task builds on the previous ones and leaves `flutter analyze
   - Add dependencies `flutter_riverpod`, `path_provider`, `path`. Add `analysis_options.yaml` (design section 8).
   - Create the empty layer folders from design section 1.
   - Add Flutter build outputs and IDE files to `.gitignore`.
-  - Verify: `flutter analyze` and `flutter test` pass; `flutter build linux --debug` and `flutter build apk --debug` succeed locally if the SDKs are available.
+  - Verify: `flutter analyze` and `flutter test` pass; `flutter build linux --debug` and `flutter build apk --debug` succeed locally if the SDKs are available. (Builds ran in CI only; see design section 11.)
   - _Requirements: F1.1, F1.2_
 
 - [x] 2. Add the layer boundary test
@@ -62,5 +62,5 @@ Order matters: each task builds on the previous ones and leaves `flutter analyze
 
 - [x] 11. Final check
   - Run `dart format --set-exit-if-changed .`, `flutter analyze --fatal-infos` and `flutter test`. Confirm every F-requirement has a test or a documented reason.
-  - Start the Linux build and confirm the first-run screen appears, then the home screen after saving a name (manual check, noted in the PR).
+  - Start the Linux build and confirm the first-run screen appears, then the home screen after saving a name (manual check, noted in the PR). NOT DONE: the sandbox has no display or GTK headers. The widget tests cover the same flow; the manual check is left to the reviewer.
   - _Requirements: all_
