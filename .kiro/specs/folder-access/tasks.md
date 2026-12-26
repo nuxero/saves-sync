@@ -51,7 +51,7 @@ Order matters: each task builds on the previous ones and leaves `flutter analyze
   - `integration_test/folder_access_android_test.dart`, `SafPickerTest`, `ManifestPermissionsTest`, `test/android_manifest_test.dart`.
   - `.github/workflows/android-instrumented.yml`, and the JVM tests and the compile check in the `build-android` job of `ci.yml`.
   - _Requirements: FA4.5, FA13.2_
-  - CI only for the emulator tests. `test/android_manifest_test.dart` runs here.
+  - The first CI run of the emulator tests failed in `androidTest` for setup reasons (old `androidx.test` 1.3.0 from the `integration_test` plugin; a permission assertion that did not allow the one Android adds itself). Fixed by raising the debug `androidx.test` versions. The Dart integration tests passed on both APIs in that run. `test/android_manifest_test.dart` runs here.
 
 - [x] 10. Documentation
   - `docs/manual-tests/folder-access.md` (USB OTG, AppImage, Flatpak, Steam Deck). README: layers, dependencies, how to run each test layer. Design decisions D1 to D7 recorded.

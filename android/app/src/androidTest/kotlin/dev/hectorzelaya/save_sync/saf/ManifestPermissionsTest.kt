@@ -14,7 +14,10 @@ class ManifestPermissionsTest {
     @Test fun noStoragePermissionIsRequested() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
-        val asked = info.requestedPermissions.orEmpty().toSet()
+        // Android adds `<package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` itself.
+        val asked = info.requestedPermissions.orEmpty()
+            .filterNot { it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION") }
+            .toSet()
         val forbidden = setOf(
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             "android.permission.READ_EXTERNAL_STORAGE",

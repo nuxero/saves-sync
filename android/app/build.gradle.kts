@@ -61,10 +61,16 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
 
     // Emulator tests (run with `./gradlew connectedDebugAndroidTest`).
-    // The versions follow the `integration_test` plugin, which pins androidx.test
-    // 1.3.0 for the debug build.
-    androidTestImplementation("androidx.test:core:1.3.0")
-    androidTestImplementation("androidx.test:runner:1.3.0")
-    androidTestImplementation("androidx.test.ext:junit:1.1.2")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.2.0")
+    //
+    // The `integration_test` plugin pulls in androidx.test 1.3.0 for the debug
+    // build, and Android Gradle Plugin makes the test classpath use the same
+    // versions. 1.3.0 registers a receiver without an export flag, which
+    // Android 14 rejects, and it mixes with newer test classes. Raising the
+    // debug versions raises the test versions too.
+    debugImplementation("androidx.test:runner:1.6.2")
+    debugImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
