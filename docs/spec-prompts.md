@@ -1,0 +1,252 @@
+# Save Sync: Spec Prompts
+
+These are the prompts for creating the specs listed in [requirements.md §8](requirements.md#8-build-plan-specs). Run them in order, one per spec, and finish and review each spec before you start the next. Each prompt names the requirement IDs it covers, so the spec traces back to `docs/requirements.md`.
+
+---
+
+## Spec 1: `project-foundation`
+
+```
+Create a spec named "project-foundation" for Save Sync, a Flutter app that syncs
+game save folders between Linux and Android. Read docs/requirements.md first; it is
+the source of truth.
+
+Goal: set up the project and the core that every later spec builds on. No sync,
+no remote I/O, and only a placeholder UI.
+
+Cover:
+- A Flutter project targeting Linux desktop (x86_64) and Android (min API 29), with
+  a layered structure: domain (models, rules), data (persistence), platform
+  (interfaces for later specs) and ui.
+- Domain models: DeviceSettings, Remote (types: webdav, storageFolder), Game, and
+  SnapshotName. Games reference remotes by ID.
+- Naming rules as pure, unit-tested functions:
+  - Device name validation (R1.2).
+  - Game folder name derived from the label (R3.3), plus the duplicate check per
+    remote (R3.5).
+  - Snapshot name format and parsing, `YYYY-MM-DD_HH-MM-SS_<device-name>` in UTC
+    (R4.1, R10.8), recognizing and ignoring `.partial-` and other non-matching
+    names (R5.3), and sort order (R5.4).
+- Local config persistence for device settings, remotes (without passwords) and
+  games, which survives app updates (R11.4). Pick a storage approach and justify it.
+- First-run device name prompt and a settings field to change it (R1.1, R1.3). A
+  minimal screen is enough here; the full UI comes in the "controller-ui" spec.
+- An operation log, viewable later, capped at 1 MB (R10.5), with a rule that
+  passwords and auth headers are never logged (R9.3).
+- Interfaces (no implementations yet) that later specs fill in: a folder access
+  interface (spec "folder-access"), a remote storage interface (list, create
+  folder, upload stream, download stream, rename, delete, stat), and a secret store
+  interface (spec "webdav-remote"). Design the remote interface so storage folder
+  and WebDAV remotes can both implement it.
+- CI (GitHub Actions): analyze, format check, unit tests, and Linux and Android
+  debug builds.
+
+Out of scope: real file access, WebDAV, push/pull logic, final UI, packaging.
+
+Write table-driven tests for the naming rules, including edge cases: unicode
+labels, labels that become empty, same-second timestamps, and malformed folder names.
+```
+
+---
+
+## Spec 2: `folder-access`
+
+```
+Create a spec named "folder-access" for Save Sync. Read docs/requirements.md and
+the completed "project-foundation" spec first. Implement the folder access
+interface and the storage folder remote that project-foundation defined.
+
+Goal: one interface for reading and writing folder trees, with two platform
+implementations. It is used for game target folders and for storage folder remotes.
+
+Cover:
+- Linux: plain file system paths, chosen with a folder chooser or typed in
+  (R2.4). This must work inside a Flatpak sandbox (portal-based folder chooser and
+  document portal access) as well as from an AppImage. Explain how access is kept
+  across restarts in each case.
+- Android: Storage Access Framework tree URIs from the system folder picker, with
+  persisted URI permissions (R2.4, R3.6), including USB drives over OTG. No "all
+  files access" permission (R9.4). Use a platform channel or a maintained plugin;
+  compare the options and choose one.
+- Operations: walk a tree recursively (relative paths, sizes), open read and write
+  streams, create folders, rename, delete files and folders, and free-space
+  query where the platform supports it (R6.4).
+- Streaming I/O only; never load whole files into memory (R10.1).
+- Detecting lost access and reporting it as a distinct error, so the UI can ask
+  the user to pick the folder again (R3.7).
+- The storage folder remote: implement the remote storage interface on top of
+  folder access, including rename for the `.partial-` step (R4.3).
+- The storage folder part of "Test connection" (R2.5).
+
+Out of scope: WebDAV, push/pull orchestration, UI beyond the picker calls.
+
+Testing: unit tests against a temporary directory on Linux; instrumented tests on
+an Android emulator for SAF, including a picked folder on emulated external storage.
+Document the manual test steps for a real USB OTG drive.
+```
+
+---
+
+## Spec 3: `webdav-remote`
+
+```
+Create a spec named "webdav-remote" for Save Sync. Read docs/requirements.md and
+the completed "project-foundation" and "folder-access" specs first. Implement the
+remote storage interface for WebDAV and the secret store interface.
+
+Goal: a WebDAV remote with username and password that behaves like the storage
+folder remote from the sync engine's point of view.
+
+Cover:
+- WebDAV operations over RFC 4918: PROPFIND (depth 1 and recursive listing),
+  MKCOL (including creating parent folders), PUT and GET as streams, MOVE without
+  overwrite for the `.partial-` rename, and DELETE (R4.3, R10.7). Choose between a
+  maintained Dart WebDAV package and a thin client on an HTTP library, and justify
+  the choice for streaming and large-file support (R10.1).
+- Server URL plus optional base path, with correct URL encoding of folder and file
+  names (R2.3).
+- Basic auth over HTTPS; a warning and confirmation flow for http:// (R2.6); a
+  per-remote trusted self-signed certificate, pinned by fingerprint (R2.8).
+- Retries with increasing delays, 3 attempts, for transient failures only (R10.3).
+  Define which status codes and errors count as transient.
+- Upload size check after each PUT (R4.4).
+- Errors mapped to plain-language messages with an action (R10.4): wrong
+  credentials, server unreachable, no space (507), forbidden, not found.
+- Secret store: Android Keystore and Linux Secret Service, with the fallback
+  encrypted file in mode 0600 when Secret Service is missing, which is common in
+  SteamOS Game Mode (R9.1, R9.2). Explain where the fallback key comes from and
+  what it protects against.
+- The WebDAV part of "Test connection": list, create, write, rename, delete, and
+  clean up (R2.5).
+- Never log passwords or Authorization headers (R9.3).
+
+Out of scope: push/pull orchestration, UI screens.
+
+Testing: integration tests against at least two real servers in CI containers,
+such as rclone serve webdav and Nextcloud or Apache mod_dav. Include special
+characters and spaces in names, a file larger than 2 GB (or a documented streaming
+test that proves memory stays flat), and a dropped connection mid-upload.
+```
+
+---
+
+## Spec 4: `sync-engine`
+
+```
+Create a spec named "sync-engine" for Save Sync. Read docs/requirements.md and
+the completed "project-foundation", "folder-access" and "webdav-remote" specs
+first. The engine uses only the folder access and remote storage interfaces, so
+it works the same for both remote types.
+
+Goal: push, pull, snapshot listing, local backups and retention, with the safety
+rules from the requirements. No UI work; expose an API the UI can call and observe.
+
+Cover:
+- Push (R4): name the snapshot, upload the full tree into `.partial-<name>`, check
+  sizes, rename, and handle the empty-folder warning (R4.5), clock warning (R4.6),
+  name collision (R4.7), progress and cancel (R4.8), cleanup on failure (R4.9),
+  and read-only access to the target folder (R4.10).
+- Snapshot listing (R5.1–R5.5): parse, filter, sort, default to the newest, and
+  get file count and size, loaded after the list when that is slow.
+- Pull (R5.6–R5.13): download to a temporary folder in app storage and check it,
+  back up the target, compute a plan (files to overwrite, add, delete) for the
+  confirmation step, apply as an exact copy, restore from the backup if applying
+  fails, and record the applied snapshot.
+- Local backups (R6): store, keep the newest N per game, restore with the same
+  rules as a pull, and check free space first (R6.4).
+- Remote retention (R7): keep last N after a successful push and never delete the
+  new snapshot, delete a single snapshot, and list and delete partial snapshots
+  older than 24 hours.
+- Operation model: one operation at a time per game; progress as a stream (files
+  and bytes); cancel tokens; results and errors as typed values the UI can show
+  (R10.4); entries written to the operation log (R10.5).
+- Interruption behavior (R10.6): define what state the remote, temporary folders
+  and target folder are left in if the app is killed at each step, and how the
+  next start cleans up.
+- Confirmations (R4.5, R4.6, R5.9) are returned to the caller as decisions to make;
+  the engine never shows UI itself.
+
+Out of scope: screens and widgets, packaging.
+
+Testing: unit tests with in-memory fakes of both interfaces, including injected
+failures at every step of push and pull; integration tests with a temporary-folder
+storage folder remote and a containerized WebDAV server. Include a 10,000-file
+snapshot (R10.2).
+```
+
+---
+
+## Spec 5: `controller-ui`
+
+```
+Create a spec named "controller-ui" for Save Sync. Read docs/requirements.md and
+all completed specs first ("project-foundation", "folder-access", "webdav-remote",
+"sync-engine"). Build the full UI on top of the sync engine API.
+
+Goal: a UI that works fully with a gamepad on a SteamOS-like Linux system and an
+Android handheld, and also with touch, mouse and keyboard (R8).
+
+Cover:
+- Screens: first run (device name), game list (with last push and pull times,
+  R8.6), game detail (push, pull, backups, settings), add and edit game (label
+  with live folder name preview R3.4, remote, target folder picker, retention N,
+  rename warning R3.9), remote list and add and edit (WebDAV and storage folder
+  forms, test connection, http warning, certificate trust), snapshot picker for
+  pull (newest selected by default, R5.1–R5.2), pull confirmation with the
+  overwrite, add and delete counts (R5.9), progress with cancel, local backups
+  list with restore, partial snapshot cleanup, settings, and log viewer.
+- Controller navigation: D-pad and stick focus movement, A confirm, B back,
+  shoulder buttons for tabs, always-visible focus (R8.1, R8.3). Describe how
+  gamepad input reaches Flutter on Linux (SDL or evdev through a plugin or
+  platform channel) and on Android (key events), and verify on Steam Input in Game
+  Mode, where the controller may appear as a virtual gamepad or as keyboard and
+  mouse.
+- Text entry with a controller (R8.5): Steam's on-screen keyboard in Game Mode
+  where it can be triggered, the Android IME, and a built-in on-screen keyboard as
+  a fallback.
+- Layout for 1280×800 and Android handheld landscape resolutions (R8.8);
+  fullscreen in Game Mode and windowed in Desktop Mode (R8.4).
+- Local times everywhere (R8.7); plain-language errors with an action (R10.4);
+  "needs attention" state for lost folder access (R3.7).
+- At most two inputs from the game list to push or pull (R8.6).
+
+Out of scope: changes to sync engine behavior, packaging.
+
+Testing: widget tests driving every screen with simulated D-pad and button events
+only, golden tests at 1280×800 and one Android handheld resolution, and a manual
+test checklist for Steam Deck–style Game Mode and a real Android handheld.
+```
+
+---
+
+## Spec 6: `packaging`
+
+```
+Create a spec named "packaging" for Save Sync. Read docs/requirements.md and all
+completed specs first. Produce installable builds for both platforms and a release
+workflow.
+
+Cover:
+- Flatpak (R11.1): manifest, runtime choice, and the smallest set of
+  permissions needed: network, portals for folder access, Secret Service over
+  D-Bus, and gamepad device access. Justify each permission and confirm that
+  folder access from the "folder-access" spec works under these permissions.
+- AppImage (R11.1): build, bundled libraries, and behavior when libsecret is
+  missing (fallback from R9.2).
+- Steam setup (R11.2): user-facing instructions and, if practical, a helper that
+  adds Save Sync as a non-Steam game with the right launch options for Game Mode
+  fullscreen; recommended Steam Input layout.
+- Android (R11.3): release signing with keys kept in CI secrets, not in the
+  repo; versioning; signed APK output; minimal permissions (R9.4).
+- Config survival across updates on both platforms (R11.4), including Flatpak
+  data paths and Android app data.
+- GitHub Actions release workflow: on a version tag, build the Flatpak bundle,
+  AppImage and signed APK, and attach them to a GitHub release with checksums.
+- An install and update guide for each platform in the README.
+
+Out of scope: app store publishing (Flathub, Google Play, F-Droid). Note what
+would be needed later.
+
+Testing: install and launch smoke tests in CI where possible; a manual checklist
+for a clean install, an update that keeps config, and Game Mode launch.
+```
