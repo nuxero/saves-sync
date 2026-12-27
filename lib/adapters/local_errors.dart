@@ -45,10 +45,15 @@ StorageAccessLost accessLost(AccessLostReason reason, {Object? cause}) =>
 /// folder without permission would look missing instead of not permitted.
 Future<AccessLostReason?> rootProblem(String root) async {
   try {
-    // Resolving `<root>/.` needs search (x) permission on the root and on
-    // every folder above it, and fails with ENOENT or ENOTDIR when the root is
-    // missing or not a folder.
-    await Directory('$root/.').resolveSymbolicLinks();
+    // Looking up `<root>/.` makes the kernel enter the root, which needs
+    // search (x) permission on it and on every folder above it (EACCES).
+    // `realpath` would not do: it drops `.` without entering the folder. A
+    // reachable folder answers EISDIR; a missing root ENOENT, a file ENOTDIR.
+    try {
+      await File('$root/.').length();
+    } on FileSystemException catch (e) {
+      if (e.osError?.errorCode != eisdir) rethrow;
+    }
     // Opening the listing is what fails when read permission is missing.
     await for (final FileSystemEntity _ in Directory(root).list()) {
       break;
