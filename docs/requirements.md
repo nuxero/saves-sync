@@ -218,7 +218,10 @@ Build the specs in this order. Each spec depends on the ones before it. The prom
 |---|---|---|---|
 | 1 | `project-foundation` | Flutter project for Linux and Android, app structure, config storage, device settings, game and remote data models, label and snapshot naming rules, logging, CI with tests | — |
 | 2 | `folder-access` | Reading and writing target folders and storage folder remotes on Linux (paths) and Android (system folder picker, kept permissions), behind one interface | 1 |
-| 3 | `webdav-remote` | WebDAV remote behind the same remote interface, secure password storage, TLS handling, connection test | 1, 2 |
-| 4 | `sync-engine` | Push, pull, snapshot listing, local backups and restore, remote retention, partial cleanup, progress and cancel, retries | 1, 2, 3 |
+| 3.1 | `secret-store` | Secure password storage: Android Keystore, Linux Secret Service, encrypted file fallback | 1 |
+| 3.2 | `webdav-remote` | WebDAV remote behind the same remote interface over HTTPS, error mapping, connection test | 1, 2 |
+| 3.3 | `webdav-tls` | `http://` confirmation, trusted self-signed certificates pinned per remote | 1, 2, 3.2 |
+| 3.4 | `webdav-compat` | CI against more than one WebDAV server, server-specific fixes, compatibility table | 1, 2, 3.2, 3.3 |
+| 4 | `sync-engine` | Push, pull, snapshot listing, local backups and restore, remote retention, partial cleanup, progress and cancel, retries | 1, 2, 3.1–3.4 |
 | 5 | `controller-ui` | All screens, controller navigation and focus, on-screen text entry, confirmations, progress, error display, log viewer | 1–4 |
 | 6 | `packaging` | Flatpak, AppImage, Steam non-Steam game setup, signed Android APK, release workflow | 1–5 |

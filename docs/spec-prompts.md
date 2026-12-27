@@ -92,46 +92,155 @@ Document the manual test steps for a real USB OTG drive.
 
 ---
 
-## Spec 3: `webdav-remote`
+## Spec 3: WebDAV remote, split into four specs
+
+Spec 3 is split into four specs so that each one becomes its own reviewable PR. Together they cover what the original `webdav-remote` prompt covered. Build them in order: 3.1 depends only on "project-foundation", so it can also be built in parallel with 3.2. 3.3 and 3.4 build on 3.2.
+
+---
+
+### Spec 3.1: `secret-store`
+
+```
+Create a spec named "secret-store" for Save Sync. Read docs/requirements.md and
+the completed "project-foundation" spec first. Implement the SecretStore interface
+that project-foundation defined (section 6.4 of its design).
+
+Goal: store and read WebDAV passwords securely on both platforms. No WebDAV code
+and no UI in this spec.
+
+Cover:
+- Android: Android Keystore (R9.1). Use a maintained plugin or a platform channel;
+  compare the options and choose one.
+- Linux: Secret Service through libsecret (R9.1). Define how the app detects that
+  Secret Service is missing or locked, which is common in SteamOS Game Mode.
+- Linux fallback: an encrypted file in the config folder in mode 0600 when Secret
+  Service is not available (R9.2). Explain where the key comes from, what the
+  fallback protects against and what it does not. Report the active backend
+  through SecretStore.backend so the UI can show the R9.2 notice later.
+- Moving between backends: what happens when Secret Service becomes available
+  after passwords were stored in the fallback file, or the other way round.
+- Passwords keyed by remote ID; deletePassword is safe when nothing is stored.
+- Never write passwords to logs, error messages or exported files (R9.3).
+- Wiring: a provider the app can use, following the pattern from "folder-access".
+
+Out of scope: WebDAV, TLS, UI screens.
+
+Testing: a shared SecretStore contract suite that runs against FakeSecretStore and
+each real backend; Linux tests against a Secret Service in CI (for example
+gnome-keyring in a D-Bus session) and with Secret Service absent, checking that the
+fallback file has mode 0600; an instrumented Android emulator test for the Keystore.
+```
+
+---
+
+### Spec 3.2: `webdav-remote`
 
 ```
 Create a spec named "webdav-remote" for Save Sync. Read docs/requirements.md and
 the completed "project-foundation" and "folder-access" specs first. Implement the
-remote storage interface for WebDAV and the secret store interface.
+RemoteStorage interface for WebDAV.
 
-Goal: a WebDAV remote with username and password that behaves like the storage
-folder remote from the sync engine's point of view.
+Goal: a WebDAV remote with username and password over HTTPS that behaves like the
+storage folder remote from the sync engine's point of view. Only servers with a
+certificate the system already trusts are covered here; http:// and self-signed
+certificates come in "webdav-tls".
 
 Cover:
-- WebDAV operations over RFC 4918: PROPFIND (depth 1 and recursive listing),
-  MKCOL (including creating parent folders), PUT and GET as streams, MOVE without
-  overwrite for the `.partial-` rename, and DELETE (R4.3, R10.7). Choose between a
-  maintained Dart WebDAV package and a thin client on an HTTP library, and justify
-  the choice for streaming and large-file support (R10.1).
+- WebDAV operations over RFC 4918, following the mapping in project-foundation
+  section 6.2: PROPFIND (depth 0 and depth 1), MKCOL, PUT and GET as streams, MOVE
+  without overwrite for the `.partial-` rename, and DELETE (R4.3, R10.7). Choose
+  between a maintained Dart WebDAV package and a thin client on an HTTP library,
+  and justify the choice for streaming and files up to 4 GB (R10.1).
 - Server URL plus optional base path, with correct URL encoding of folder and file
-  names (R2.3).
-- Basic auth over HTTPS; a warning and confirmation flow for http:// (R2.6); a
-  per-remote trusted self-signed certificate, pinned by fingerprint (R2.8).
-- Retries with increasing delays, 3 attempts, for transient failures only (R10.3).
-  Define which status codes and errors count as transient.
+  names, and decoding of the hrefs that PROPFIND returns (R2.3).
+- Basic auth over HTTPS. The password is read through the SecretStore interface;
+  use FakeSecretStore in tests so this spec does not depend on "secret-store".
 - Upload size check after each PUT (R4.4).
-- Errors mapped to plain-language messages with an action (R10.4): wrong
-  credentials, server unreachable, no space (507), forbidden, not found.
-- Secret store: Android Keystore and Linux Secret Service, with the fallback
-  encrypted file in mode 0600 when Secret Service is missing, which is common in
-  SteamOS Game Mode (R9.1, R9.2). Explain where the fallback key comes from and
-  what it protects against.
-- The WebDAV part of "Test connection": list, create, write, rename, delete, and
-  clean up (R2.5).
+- Errors mapped to the StorageException family with plain-language messages and an
+  action (R10.4): wrong credentials, server unreachable, no space (507), forbidden,
+  not found.
+- Transient failures: define which status codes and errors count as transient and
+  map them to StorageNetworkError. The retry loop itself (R10.3) belongs to
+  "sync-engine", as project-foundation section 6.2 states.
+- The WebDAV part of "Test connection" (R2.5): run testRemoteStorage from
+  "folder-access" against the WebDAV remote and fix anything it finds.
 - Never log passwords or Authorization headers (R9.3).
 
-Out of scope: push/pull orchestration, UI screens.
+Out of scope: http:// and self-signed certificates, a second server type, secret
+store implementations, push/pull orchestration, UI screens.
 
-Testing: integration tests against at least two real servers in CI containers,
-such as rclone serve webdav and Nextcloud or Apache mod_dav. Include special
-characters and spaces in names, a file larger than 2 GB (or a documented streaming
-test that proves memory stays flat), and a dropped connection mid-upload.
+Testing: pass the shared RemoteStorage contract suite; integration tests against
+rclone serve webdav in a CI container. Include special characters and spaces in
+names, a file larger than 2 GB (or a documented streaming test that proves memory
+stays flat), and a dropped connection mid-upload.
 ```
+
+---
+
+### Spec 3.3: `webdav-tls`
+
+```
+Create a spec named "webdav-tls" for Save Sync. Read docs/requirements.md and the
+completed "project-foundation", "folder-access" and "webdav-remote" specs first.
+Add the TLS and plain-HTTP handling that "webdav-remote" left out.
+
+Goal: let users connect to servers on a home network that use http:// or a
+self-signed certificate, only after they explicitly accept the risk.
+
+Cover:
+- http:// URLs (R2.6): the data the UI needs to warn that the password and save
+  data travel unencrypted, and a persisted confirmation per remote. The WebDAV
+  remote refuses to send credentials over http:// without that confirmation.
+- Self-signed certificates (R2.8): when a connection fails because the certificate
+  is not trusted, return its SHA-256 fingerprint and subject so the UI can ask the
+  user. Once the user trusts it, pin that fingerprint per remote and accept only
+  that certificate. Define what happens when the server's certificate changes.
+- The new persisted fields bump schemaVersion with a migration, as
+  project-foundation requires.
+- Make sure every connection the WebDAV remote opens, including streaming uploads
+  and downloads, applies the same trust rule.
+- Never log passwords or Authorization headers (R9.3).
+
+Out of scope: UI screens (the UI spec shows the warning and trust prompts), client
+certificates, a custom CA store.
+
+Testing: integration tests against a WebDAV container with a self-signed
+certificate: untrusted is rejected, the pinned fingerprint is accepted, a changed
+certificate is rejected. A test against an http:// server with and without the
+confirmation. Migration tests for the config schema bump.
+```
+
+---
+
+### Spec 3.4: `webdav-compat`
+
+```
+Create a spec named "webdav-compat" for Save Sync. Read docs/requirements.md and
+the completed "project-foundation", "folder-access", "webdav-remote" and
+"webdav-tls" specs first.
+
+Goal: prove the WebDAV remote works with more than one server implementation
+(R10.7), and fix the differences between servers that this finds.
+
+Cover:
+- Add at least one more server to CI next to rclone serve webdav, such as Nextcloud
+  or Apache mod_dav, and run the RemoteStorage contract suite and testRemoteStorage
+  against every server.
+- Known differences to check and handle: href formats in PROPFIND responses
+  (absolute URL or path, encoded or not), trailing slashes on folders, status codes
+  for MKCOL on an existing folder and MOVE onto an existing target, missing
+  getcontentlength on folders, Nextcloud's remote.php/dav base path, and servers
+  that reject chunked PUT.
+- A compatibility table in the docs: which servers are tested in CI, and which are
+  listed in R10.7 but only checked by hand (ownCloud, nginx dav-ext, Synology),
+  with manual test steps for them.
+
+Out of scope: new features in the WebDAV remote beyond compatibility fixes,
+push/pull orchestration, UI screens.
+
+Testing: the same suites run as a CI matrix over all containerized servers,
+including special characters in names and the dropped-connection test from
+"webdav-remote".
 
 ---
 
@@ -139,9 +248,10 @@ test that proves memory stays flat), and a dropped connection mid-upload.
 
 ```
 Create a spec named "sync-engine" for Save Sync. Read docs/requirements.md and
-the completed "project-foundation", "folder-access" and "webdav-remote" specs
-first. The engine uses only the folder access and remote storage interfaces, so
-it works the same for both remote types.
+the completed "project-foundation", "folder-access", "secret-store",
+"webdav-remote", "webdav-tls" and "webdav-compat" specs first. The engine uses
+only the folder access and remote storage interfaces, so it works the same for
+both remote types.
 
 Goal: push, pull, snapshot listing, local backups and retention, with the safety
 rules from the requirements. No UI work; expose an API the UI can call and observe.
@@ -188,8 +298,9 @@ snapshot (R10.2).
 
 ```
 Create a spec named "controller-ui" for Save Sync. Read docs/requirements.md and
-all completed specs first ("project-foundation", "folder-access", "webdav-remote",
-"sync-engine"). Build the full UI on top of the sync engine API.
+all completed specs first ("project-foundation", "folder-access", "secret-store",
+"webdav-remote", "webdav-tls", "webdav-compat", "sync-engine"). Build the full UI
+on top of the sync engine API.
 
 Goal: a UI that works fully with a gamepad on a SteamOS-like Linux system and an
 Android handheld, and also with touch, mouse and keyboard (R8).
