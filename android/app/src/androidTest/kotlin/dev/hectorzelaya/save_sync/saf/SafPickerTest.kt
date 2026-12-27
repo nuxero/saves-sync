@@ -82,20 +82,28 @@ class SafPickerTest {
         device.executeShellCommand("rm -rf /sdcard/SaveSyncTest/$folderName")
     }
 
-    private fun tapUseThisFolder() {
-        val button = device.wait(
-            Until.findObject(By.text(Pattern.compile("(?i)use this folder|select")).clickable(true)),
-            20_000,
-        ) ?: fail("The picker showed no \"Use this folder\" or \"Select\" button").let { return }
-        button.click()
-    }
+    private fun tapUseThisFolder() =
+        tap("(?i)(use this folder|select)", "\"Use this folder\" or \"Select\"")
 
-    private fun tapAllow() {
-        val button = device.wait(
-            Until.findObject(By.text(Pattern.compile("(?i)allow")).clickable(true)),
-            20_000,
-        ) ?: fail("The picker showed no \"Allow\" button").let { return }
-        button.click()
+    private fun tapAllow() = tap("(?i)allow", "\"Allow\"")
+
+    /**
+     * Taps the first view whose text matches [pattern]. The label is often a
+     * child of the clickable view (Android 10), so clickability is not required:
+     * a tap on the label reaches its parent. On failure the message lists every
+     * text on screen, so a CI log shows what the picker looked like.
+     */
+    private fun tap(pattern: String, what: String) {
+        val selector = By.text(Pattern.compile(pattern))
+        val found = device.wait(Until.findObject(selector), 20_000)
+        if (found == null) {
+            val texts = device.findObjects(By.textStartsWith(""))
+                .mapNotNull { it.text }
+                .filter { it.isNotBlank() }
+            fail("The picker showed no $what button. Texts on screen: $texts")
+            return
+        }
+        found.click()
     }
 
     private fun p(s: String) = if (s.isEmpty()) emptyList() else s.split('/')
