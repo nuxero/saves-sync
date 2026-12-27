@@ -81,6 +81,31 @@ void main() {
       expect(await rootProblem(good.path), isNull);
       final File f = File('${good.path}/f')..writeAsStringSync('x');
       expect(await rootProblem(f.path), AccessLostReason.unavailable);
+      expect(
+        await rootProblem('${f.path}/below'),
+        AccessLostReason.unavailable,
+      );
+      final Link l = Link('${good.path}/l')..createSync(good.path);
+      expect(await rootProblem(l.path), isNull, reason: 'a linked root works');
+    },
+  );
+
+  test(
+    'an existing root behind a folder without access is "permission"',
+    () async {
+      if (Process.runSync('id', <String>['-u']).stdout.toString().trim() ==
+          '0') {
+        markTestSkipped('root ignores file permissions');
+        return;
+      }
+      final Directory inner = Directory('${good.path}/outer/inner')
+        ..createSync(recursive: true);
+      Process.runSync('chmod', <String>['000', '${good.path}/outer']);
+      try {
+        expect(await rootProblem(inner.path), AccessLostReason.permission);
+      } finally {
+        Process.runSync('chmod', <String>['755', '${good.path}/outer']);
+      }
     },
   );
 

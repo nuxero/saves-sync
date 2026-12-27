@@ -37,13 +37,18 @@ StorageAccessLost accessLost(AccessLostReason reason, {Object? cause}) =>
       cause: cause,
     );
 
-/// Why [root] cannot be used, or null when it is a folder the app can list.
+/// Why [root] cannot be used, or null when it is a folder the app can enter
+/// and list.
+///
+/// Only calls that throw the real error are used: `FileSystemEntity.type`
+/// says "not found" for every failed lookup, so an existing folder behind a
+/// folder without permission would look missing instead of not permitted.
 Future<AccessLostReason?> rootProblem(String root) async {
   try {
-    final FileSystemEntityType type = await FileSystemEntity.type(root);
-    if (type != FileSystemEntityType.directory) {
-      return AccessLostReason.unavailable;
-    }
+    // Resolving `<root>/.` needs search (x) permission on the root and on
+    // every folder above it, and fails with ENOENT or ENOTDIR when the root is
+    // missing or not a folder.
+    await Directory('$root/.').resolveSymbolicLinks();
     // Opening the listing is what fails when read permission is missing.
     await for (final FileSystemEntity _ in Directory(root).list()) {
       break;

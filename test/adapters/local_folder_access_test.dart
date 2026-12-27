@@ -107,6 +107,168 @@ void main() {
     );
   });
 
+  group('symbolic links on the way are not followed (FA12.2)', () {
+    late LocalFolderAccess fa;
+    late FolderRef root;
+    late Directory outside;
+    late File secret;
+    setUp(() {
+      fa = LocalFolderAccess();
+      Directory(p.join(tmp.path, 'root')).createSync();
+      root = FolderRef(p.join(tmp.path, 'root'));
+      outside = Directory(p.join(tmp.path, 'outside'))..createSync();
+      secret = File(p.join(outside.path, 'save'))..writeAsStringSync('keep me');
+      Link(p.join(root.locator, 'out')).createSync(outside.path);
+    });
+
+    final Matcher notFound = throwsA(isA<StorageNotFound>());
+
+    test('upload through a linked folder cannot overwrite outside', () async {
+      await expectLater(
+        fa.openWrite(root, rp('out/save'), overwrite: true),
+        notFound,
+      );
+      await expectLater(fa.openWrite(root, rp('out/new')), notFound);
+      expect(secret.readAsStringSync(), 'keep me');
+      expect(File(p.join(outside.path, 'new')).existsSync(), isFalse);
+    });
+
+    test('delete through a linked folder cannot remove outside', () async {
+      await expectLater(fa.delete(root, rp('out/save')), notFound);
+      expect(secret.existsSync(), isTrue);
+    });
+
+    test('read, list, stat and create do not go through the link', () async {
+      await expectLater(fa.openRead(root, rp('out/save')).toList(), notFound);
+      await expectLater(fa.list(root, rp('out')), notFound);
+      expect(await fa.stat(root, rp('out/save')), isNull);
+      await expectLater(fa.createFolder(root, rp('out/d')), notFound);
+      expect(Directory(p.join(outside.path, 'd')).existsSync(), isFalse);
+    });
+
+    test('rename cannot move into or out of a linked folder', () async {
+      File(p.join(root.locator, 'a')).writeAsStringSync('a');
+      await expectLater(fa.rename(root, rp('a'), rp('out/a')), notFound);
+      await expectLater(fa.rename(root, rp('out/save'), rp('b')), notFound);
+      expect(secret.readAsStringSync(), 'keep me');
+      expect(File(p.join(root.locator, 'a')).existsSync(), isTrue);
+    });
+
+    test('overwriting a link to a file does not write through it', () async {
+      Link(p.join(root.locator, 'link.sav')).createSync(secret.path);
+      await expectLater(
+        fa.openWrite(root, rp('link.sav'), overwrite: true),
+        throwsA(isA<StorageOtherError>()),
+      );
+      expect(secret.readAsStringSync(), 'keep me');
+    });
+
+    test('a deeper linked folder is refused too', () async {
+      Directory(p.join(root.locator, 'd')).createSync();
+      Link(p.join(root.locator, 'd', 'out')).createSync(outside.path);
+      await expectLater(
+        fa.openWrite(root, rp('d/out/save'), overwrite: true),
+        notFound,
+      );
+      expect(secret.readAsStringSync(), 'keep me');
+    });
+
+    test('real folders still work', () async {
+      await fa.createFolder(root, rp('d'));
+      await fa.createFolder(root, rp('d/e'));
+      final ByteSink s = await fa.openWrite(root, rp('d/e/f'));
+      s.add([1]);
+      await s.close();
+      expect((await fa.stat(root, rp('d/e/f')))!.size, 1);
+      await fa.rename(root, rp('d/e/f'), rp('d/e/g'));
+      await fa.delete(root, rp('d'));
+      expect(await fa.stat(root, rp('d')), isNull);
+    });
+  });
+
+  group('check-then-act within the app', () {
+    test('two renames to one free name: one wins, one collides', () async {
+      final FolderRef root = FolderRef(tmp.path);
+      File(p.join(tmp.path, 'a')).writeAsStringSync('a');
+      File(p.join(tmp.path, 'b')).writeAsStringSync('b');
+      // Separate instances share the lock.
+      final List<Object?> r = await Future.wait(<Future<Object?>>[
+        LocalFolderAccess()
+            .rename(root, rp('a'), rp('c'))
+            .then<Object?>((_) => null, onError: (Object e) => e),
+        LocalFolderAccess()
+            .rename(root, rp('b'), rp('c'))
+            .then<Object?>((_) => null, onError: (Object e) => e),
+      ]);
+      expect(r.where((e) => e == null), hasLength(1));
+      expect(r.whereType<StorageAlreadyExists>(), hasLength(1));
+      // The winner's file is intact; the loser's source was not consumed.
+      final String c = File(p.join(tmp.path, 'c')).readAsStringSync();
+      expect(File(p.join(tmp.path, c == 'a' ? 'b' : 'a')).existsSync(), isTrue);
+    });
+
+    test('two creates of one folder: one wins, one collides', () async {
+      final FolderRef root = FolderRef(tmp.path);
+      final List<Object?> r = await Future.wait(<Future<Object?>>[
+        for (int i = 0; i < 4; i++)
+          LocalFolderAccess()
+              .createFolder(root, rp('d'))
+              .then<Object?>((_) => null, onError: (Object e) => e),
+      ]);
+      expect(r.where((e) => e == null), hasLength(1));
+      expect(r.whereType<StorageAlreadyExists>(), hasLength(3));
+    });
+  });
+
+  group('failed lookups are not missing entries', () {
+    test('stat and list still report missing entries as missing', () async {
+      final LocalFolderAccess fa = LocalFolderAccess();
+      final FolderRef root = FolderRef(tmp.path);
+      expect(await fa.stat(root, rp('nope')), isNull);
+      expect(await fa.stat(root, rp('nope/deeper')), isNull);
+      File(p.join(tmp.path, 'f')).writeAsStringSync('x');
+      expect(await fa.stat(root, rp('f/under-a-file')), isNull);
+      await expectLater(
+        fa.delete(root, rp('nope')),
+        throwsA(isA<StorageNotFound>()),
+      );
+    });
+
+    test('a root without search permission is lost(permission)', () async {
+      if (_isRoot()) {
+        markTestSkipped('root ignores file permissions');
+        return;
+      }
+      final Directory d = Directory(p.join(tmp.path, 'r'))..createSync();
+      File(p.join(d.path, 'save')).writeAsStringSync('x');
+      Process.runSync('chmod', <String>['0400', d.path]);
+      await expectLater(
+        LocalFolderAccess().walk(FolderRef(d.path)).toList(),
+        throwsA(
+          isA<StorageAccessLost>().having(
+            (e) => e.reason,
+            'reason',
+            AccessLostReason.permission,
+          ),
+        ),
+      );
+    });
+
+    test('a file under a folder without access is not "missing"', () async {
+      if (_isRoot()) {
+        markTestSkipped('root ignores file permissions');
+        return;
+      }
+      final Directory d = Directory(p.join(tmp.path, 'd'))..createSync();
+      File(p.join(d.path, 'save')).writeAsStringSync('x');
+      Process.runSync('chmod', <String>['000', d.path]);
+      await expectLater(
+        LocalFolderAccess().stat(FolderRef(tmp.path), rp('d/save')),
+        throwsA(isA<StorageException>()),
+      );
+    });
+  });
+
   group('names and paths', () {
     test(
       'a file name that RelPath cannot hold fails the walk clearly',

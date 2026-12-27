@@ -44,6 +44,58 @@ class LocalFolderAccess implements FolderAccess {
   String _join(String root, RelPath rel) =>
       rel.isRoot ? root : p.joinAll(<String>[root, ...rel.segments]);
 
+  /// Refuses a path that goes through a symbolic link (FA2.4, FA12.2).
+  ///
+  /// Every folder on the way to [rel] must be a real folder: a link there
+  /// could point outside the root, and an operation through it would read,
+  /// write or delete outside. With [includeLast] the last part is checked too
+  /// (for [list], which enters it). Otherwise a last part that is a link is
+  /// left to the caller: links to files are read through, and `delete` and
+  /// `rename` act on the link itself.
+  ///
+  /// The check runs before the operation, so a link swapped in by another
+  /// process in between is not caught; the root is the user's own folder, the
+  /// same accepted window as in design 3.6.
+  Future<void> _refuseLinksOnPath(
+    String root,
+    RelPath rel, {
+    bool includeLast = false,
+  }) async {
+    final List<String> segs = rel.segments;
+    final int n = includeLast ? segs.length : segs.length - 1;
+    String path = root;
+    for (int i = 0; i < n; i++) {
+      path = p.join(path, segs[i]);
+      final FileSystemEntityType t = await FileSystemEntity.type(
+        path,
+        followLinks: false,
+      );
+      if (t == FileSystemEntityType.link) {
+        throw StorageNotFound(
+          'Not found: "${segs.take(i + 1).join('/')}" is a symbolic link to a '
+          'folder, which Save Sync does not follow.',
+        );
+      }
+      // Missing or not a folder: the operation reports that itself.
+      if (t != FileSystemEntityType.directory) return;
+    }
+  }
+
+  /// Called when a metadata lookup said "not found". `FileStat.stat` and
+  /// `FileSystemEntity.type` say that for every failed lookup, including
+  /// EACCES. This repeats the lookup with a call that throws the real error,
+  /// and returns normally only when the entry is really missing.
+  static Future<void> _confirmMissing(String path) async {
+    try {
+      await File(path).length();
+    } on FileSystemException catch (e) {
+      final int? code = e.osError?.errorCode;
+      if (code == enoent || code == enotdir) return;
+      // A folder answers EISDIR: it exists, so the first lookup was wrong.
+      rethrow;
+    }
+  }
+
   /// Runs [body], turning file system errors into [StorageException]s.
   Future<T> _guard<T>(
     String root,
@@ -68,6 +120,22 @@ class LocalFolderAccess implements FolderAccess {
     if (problem != null) throw accessLost(problem);
   }
 
+  /// Tails of the operations queued per root, shared by all instances so that
+  /// separate adapters on the same folder are ordered too.
+  static final Map<String, Future<void>> _rootLocks = <String, Future<void>>{};
+
+  /// Runs [body] after every earlier [_serialized] call for [root].
+  static Future<T> _serialized<T>(String root, Future<T> Function() body) {
+    final Future<void> previous = _rootLocks[root] ?? Future<void>.value();
+    final Completer<void> done = Completer<void>();
+    final Future<void> tail = done.future;
+    _rootLocks[root] = tail;
+    return previous.then((_) => body()).whenComplete(() {
+      done.complete();
+      if (identical(_rootLocks[root], tail)) _rootLocks.remove(root);
+    });
+  }
+
   // -- reading ---------------------------------------------------------------
 
   @override
@@ -80,6 +148,7 @@ class LocalFolderAccess implements FolderAccess {
     cancel?.throwIfCancelled();
     final String dir = _join(r, folder);
     return _guard(r, folder, 'list', () async {
+      await _refuseLinksOnPath(r, folder, includeLast: true);
       final List<FolderEntry> out = <FolderEntry>[];
       await for (final FileSystemEntity e in Directory(
         dir,
@@ -96,17 +165,23 @@ class LocalFolderAccess implements FolderAccess {
                 : 'A file name in "$folder" cannot be used by Save Sync.',
           );
         }
-        final FileSystemEntityType t = await FileSystemEntity.type(e.path);
-        // `type` follows links. A link to a folder (or a broken link) is not
-        // listed and never followed (D4).
-        if (e is Link && t != FileSystemEntityType.file) continue;
-        if (t == FileSystemEntityType.directory) {
+        // The listing already tells folders, links and other entries apart.
+        if (e is Directory) {
           out.add(FolderEntry(path: child, type: EntryType.directory));
-        } else if (t == FileSystemEntityType.file) {
-          final FileStat st = await FileStat.stat(e.path);
+          continue;
+        }
+        // `stat` follows links. A link to a folder (or a broken link) is not
+        // listed and never followed (D4); a link to a file is a file.
+        final FileStat st = await FileStat.stat(e.path);
+        if (st.type == FileSystemEntityType.file) {
           out.add(
             FolderEntry(path: child, type: EntryType.file, size: st.size),
           );
+        } else if (st.type == FileSystemEntityType.notFound && e is! Link) {
+          // Deleted since the listing, or a lookup that failed (EACCES).
+          // Only the first may be skipped: a silent gap would make a walk
+          // look complete when it is not.
+          await _confirmMissing(e.path);
         }
         // Sockets, pipes and devices are not save data.
       }
@@ -135,7 +210,10 @@ class LocalFolderAccess implements FolderAccess {
     final String path = _join(r, file);
     RandomAccessFile? raf;
     try {
-      raf = await _guard(r, file, 'read', () => File(path).open());
+      raf = await _guard(r, file, 'read', () async {
+        await _refuseLinksOnPath(r, file);
+        return File(path).open();
+      });
       while (true) {
         final Uint8List chunk = await _guard(
           r,
@@ -165,12 +243,34 @@ class LocalFolderAccess implements FolderAccess {
     }
     final String path = _join(r, file);
     final RandomAccessFile raf = await _guard(r, file, 'write', () async {
+      await _refuseLinksOnPath(r, file);
       if (!overwrite) {
         // O_CREAT | O_EXCL: the existence check and the creation are one step.
+        // Dart cannot open with O_EXCL, so the file is opened again below;
+        // another process replacing it in between is the accepted window of
+        // design 3.6.
         await File(path).create(exclusive: true);
+        try {
+          return await File(path).open(mode: FileMode.writeOnly);
+        } catch (_) {
+          // Do not leave the empty file this call created.
+          try {
+            await File(path).delete();
+          } on FileSystemException {
+            // Best effort; the open error is the one that matters.
+          }
+          rethrow;
+        }
       }
-      return File(path)
-          .open(mode: overwrite ? FileMode.write : FileMode.writeOnly);
+      // Opening follows a link, so a link would be written through, possibly
+      // outside the root (FA12.2).
+      if (await FileSystemEntity.type(path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw StorageOtherError(
+          '"$file" is a symbolic link. Save Sync does not write through links.',
+        );
+      }
+      return File(path).open(mode: FileMode.write);
     });
     return _LocalSink(raf, (FileSystemException e) {
       return mapFileSystemException(e, root: r, rel: file, action: 'write');
@@ -181,12 +281,19 @@ class LocalFolderAccess implements FolderAccess {
   Future<void> createFolder(FolderRef root, RelPath path) async {
     final String r = _rootPath(root);
     final String dir = _join(r, path);
-    if (path.isRoot ||
-        await FileSystemEntity.type(dir, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-      throw StorageAlreadyExists('"$path" already exists.');
-    }
-    await _guard(r, path, 'create', () => Directory(dir).create());
+    if (path.isRoot) throw StorageAlreadyExists('"$path" already exists.');
+    // `Directory.create` succeeds when the folder exists, so the check and the
+    // creation run under the root's lock: two calls in this app cannot both
+    // succeed. Another process creating it in between is not caught (design
+    // 3.6).
+    await _serialized(r, () async {
+      await _guard(r, path, 'create', () => _refuseLinksOnPath(r, path));
+      if (await FileSystemEntity.type(dir, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw StorageAlreadyExists('"$path" already exists.');
+      }
+      await _guard(r, path, 'create', () => Directory(dir).create());
+    });
   }
 
   @override
@@ -195,6 +302,15 @@ class LocalFolderAccess implements FolderAccess {
     if (from.isRoot || to.isRoot) {
       throw const StorageOtherError('Cannot rename the folder itself.');
     }
+    // The destination check and the rename run under the root's lock, so two
+    // renames in this app cannot both pass the check and the second replace
+    // the first. Another process is the accepted window of design 3.6.
+    await _serialized(r, () => _rename(r, from, to));
+  }
+
+  Future<void> _rename(String r, RelPath from, RelPath to) async {
+    await _guard(r, from, 'rename', () => _refuseLinksOnPath(r, from));
+    await _guard(r, to, 'rename', () => _refuseLinksOnPath(r, to));
     final String src = _join(r, from);
     final String dst = _join(r, to);
     final FileSystemEntityType type = await FileSystemEntity.type(
@@ -202,6 +318,7 @@ class LocalFolderAccess implements FolderAccess {
       followLinks: false,
     );
     if (type == FileSystemEntityType.notFound) {
+      await _guard(r, from, 'rename', () => _confirmMissing(src));
       await _requireRoot(r);
       throw StorageNotFound('"$from" does not exist.');
     }
@@ -245,11 +362,13 @@ class LocalFolderAccess implements FolderAccess {
       throw const StorageOtherError('Cannot delete the folder itself.');
     }
     final String target = _join(r, path);
+    await _guard(r, path, 'delete', () => _refuseLinksOnPath(r, path));
     final FileSystemEntityType type = await FileSystemEntity.type(
       target,
       followLinks: false,
     );
     if (type == FileSystemEntityType.notFound) {
+      await _guard(r, path, 'delete', () => _confirmMissing(target));
       await _requireRoot(r);
       throw StorageNotFound('"$path" does not exist.');
     }
@@ -272,8 +391,17 @@ class LocalFolderAccess implements FolderAccess {
   Future<FolderEntry?> stat(FolderRef root, RelPath path) async {
     final String r = _rootPath(root);
     final String target = _join(r, path);
+    try {
+      await _guard(r, path, 'read', () => _refuseLinksOnPath(r, path));
+    } on StorageNotFound {
+      await _requireRoot(r);
+      return null;
+    }
     final FileStat st = await FileStat.stat(target);
     if (st.type == FileSystemEntityType.notFound) {
+      // `stat` also says "not found" when the lookup fails (EACCES on a
+      // folder on the way); that must not look like a missing file.
+      await _guard(r, path, 'read', () => _confirmMissing(target));
       // The root check tells "missing file" from "lost folder".
       await _requireRoot(r);
       return null;
