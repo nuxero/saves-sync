@@ -222,6 +222,15 @@ Build the specs in this order. Each spec depends on the ones before it. The prom
 | 3.2 | `webdav-remote` | WebDAV remote behind the same remote interface over HTTPS, error mapping, connection test | 1, 2 |
 | 3.3 | `webdav-tls` | `http://` confirmation, trusted self-signed certificates pinned per remote | 1, 2, 3.2 |
 | 3.4 | `webdav-compat` | CI against more than one WebDAV server, server-specific fixes, compatibility table | 1, 2, 3.2, 3.3 |
-| 4 | `sync-engine` | Push, pull, snapshot listing, local backups and restore, remote retention, partial cleanup, progress and cancel, retries | 1, 2, 3.1–3.4 |
-| 5 | `controller-ui` | All screens, controller navigation and focus, on-screen text entry, confirmations, progress, error display, log viewer | 1–4 |
+| 4.1 | `snapshot-listing` | Remote from config, retry helper, snapshot listing with file count and size | 1–3 |
+| 4.2 | `push` | Operation model (one at a time, progress, cancel, typed results), push with all its checks, startup recovery | 1–3, 4.1 |
+| 4.3 | `remote-retention` | Keep last N after push, delete a snapshot, clean up old partial snapshots | 1–3, 4.1, 4.2 |
+| 4.4 | `pull` | Pull plan, download and check, local backup before apply, exact copy, rollback | 1–3, 4.1, 4.2 |
+| 4.5 | `backup-restore` | List and restore local backups with the pull rules | 1–3, 4.1–4.4 |
+| 5.1 | `ui-shell` | App frame, controller navigation and focus, layouts, fullscreen in Game Mode, shared error, confirmation and progress views | 1–4 |
+| 5.2 | `text-entry` | On-screen text entry with a controller, first-run and device name screens | 1–4, 5.1 |
+| 5.3 | `remotes-ui` | Remote screens, test connection, http warning, certificate trust | 1–4, 5.1, 5.2 |
+| 5.4 | `games-ui` | Game list, game detail, add and edit game, needs attention | 1–4, 5.1–5.3 |
+| 5.5 | `sync-ui` | Push and pull flows, snapshot picker, confirmations, progress | 1–4, 5.1–5.4 |
+| 5.6 | `maintenance-ui` | Backups and restore, snapshot and partial cleanup, log viewer, settings | 1–4, 5.1–5.5 |
 | 6 | `packaging` | Flatpak, AppImage, Steam non-Steam game setup, signed Android APK, release workflow | 1–5 |
