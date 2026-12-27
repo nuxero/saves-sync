@@ -34,9 +34,8 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
     private val nextHandle = AtomicLong(1)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    /** The open pick. Guarded by [pickLock]: calls, results and cancels run on different threads. */
-    private var pending: MethodChannel.Result? = null
-    private val pickLock = Any()
+    /** The open pick and the request code of its chooser. */
+    private val pick = PickSlot<MethodChannel.Result>()
 
     override fun onAttachedToEngine(b: FlutterPlugin.FlutterPluginBinding) {
         resolver = b.applicationContext.contentResolver
@@ -165,27 +164,27 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
             result.error(SafCode.OTHER, "The folder chooser is not available right now.", null)
             return
         }
-        synchronized(pickLock) {
-            if (pending != null) {
-                result.error(SafCode.OTHER, "A folder chooser is already open.", null)
-                return
-            }
-            pending = result
+        val code = pick.begin(result)
+        if (code == null) {
+            result.error(SafCode.OTHER, "A folder chooser is already open.", null)
+            return
         }
         val intent = SafPicker.intent(initial)
         main.post {
             try {
-                act.startActivityForResult(intent, REQ_PICK)
+                act.startActivityForResult(intent, code)
             } catch (e: Exception) {
-                finishPick { throw SafException(SafCode.OTHER, "No folder chooser is available on this device.", e) }
+                finishPick(code) {
+                    throw SafException(SafCode.OTHER, "No folder chooser is available on this device.", e)
+                }
             }
         }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQ_PICK) return false
+        if (!PickSlot.owns(requestCode)) return false
         val uri = data?.data
-        finishPickAsync {
+        finishPickAsync(requestCode) {
             if (resultCode != Activity.RESULT_OK || uri == null) return@finishPickAsync null
             SafPicker.persist(resolver, ops, uri)
         }
@@ -196,24 +195,28 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
         SafPicker.release(resolver, Uri.parse(root))
     }
 
-    private fun finishPickAsync(body: () -> String?) {
-        worker.execute { finishPick(body) }
+    private fun finishPickAsync(requestCode: Int, body: () -> String?) {
+        worker.execute { finishPick(requestCode, body) }
     }
 
     /**
      * The Dart side gave up waiting (its timeout). The pick is answered with
-     * null now, and a result that arrives later finds no pending call, so its
+     * null now. A result that arrives later, even while a newer pick is open,
+     * does not match the open pick's request code, so it is dropped and its
      * grant is never taken (see [finishPick]). A pick whose result is already
      * being processed is not affected: its caller still gets the URI.
      */
     private fun cancelPick() {
-        val r = synchronized(pickLock) { pending.also { pending = null } } ?: return
+        val r = pick.cancel() ?: return
         main.post { r.success(null) }
     }
 
-    /** Runs [body] only while a pick is pending, so an abandoned pick never persists a grant. */
-    private fun finishPick(body: () -> String?) {
-        val r = synchronized(pickLock) { pending.also { pending = null } } ?: return
+    /**
+     * Runs [body] only when [requestCode] belongs to the open pick, so an
+     * abandoned chooser never persists a grant or answers a newer pick.
+     */
+    private fun finishPick(requestCode: Int, body: () -> String?) {
+        val r = pick.take(requestCode) ?: return
         try {
             val v = body()
             main.post { r.success(v) }
@@ -226,6 +229,5 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
 
     companion object {
         const val CHANNEL = "dev.hectorzelaya.save_sync/folder_access"
-        private const val REQ_PICK = 7351
     }
 }

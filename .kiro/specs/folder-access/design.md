@@ -282,7 +282,7 @@ Handles are counters in a `ConcurrentHashMap`. The Dart side closes them in `fin
 4. Probe the root document (`queryDocument`). On failure, release and return the mapped error.
 5. Return `uri.toString()`.
 
-A second `pickFolder` while one is open returns `other` ("A folder chooser is already open."). If the activity is destroyed during the pick (rotation is handled by `configChanges` in the manifest; a process kill is not), the result is lost and the UI sees no answer; the Dart call has a 10 minute timeout that returns null.
+A second `pickFolder` while one is open returns `other` ("A folder chooser is already open."). The Dart side waits 10 minutes, then calls `cancelPick`, which answers the open pick with null and frees the slot; the system chooser stays on screen. Each pick launches its chooser with its own request code (`PickSlot`, a range of 256 codes from 0x7300), and a result is used only when its code is that of the open pick. A result from an abandoned chooser is therefore dropped without taking a grant, even when a newer pick is already open, instead of answering the newer pick with the old folder. If the activity is destroyed during the pick (rotation is handled by `configChanges` in the manifest; a process kill is not), the result is lost and the UI sees no answer; the Dart call has a 10 minute timeout that returns null.
 
 Limits to show in the UI, not handled here: from Android 11 the system refuses some roots (the internal storage root, `Download`, `Android/data` and `Android/obb`; for SD cards and USB drives the root of the volume may be refused on some devices). The picker then shows its own message and the user chooses or creates a subfolder. The manual test records what the device in hand does.
 
