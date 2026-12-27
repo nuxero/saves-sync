@@ -233,4 +233,8 @@ Build the specs in this order. Each spec depends on the ones before it. The prom
 | 5.4 | `games-ui` | Game list, game detail, add and edit game, needs attention | 1–4, 5.1–5.3 |
 | 5.5 | `sync-ui` | Push and pull flows, snapshot picker, confirmations, progress | 1–4, 5.1–5.4 |
 | 5.6 | `maintenance-ui` | Backups and restore, snapshot and partial cleanup, log viewer, settings | 1–4, 5.1–5.5 |
-| 6 | `packaging` | Flatpak, AppImage, Steam non-Steam game setup, signed Android APK, release workflow | 1–5 |
+| 6.1 | `flatpak` | Flatpak bundle, minimal permissions, config across updates | 1–5 |
+| 6.2 | `appimage` | AppImage, bundled libraries, Secret Service fallback | 1–5 |
+| 6.3 | `android-release` | Signed APK, versioning, minimal permissions, config across updates | 1–5 |
+| 6.4 | `steam-setup` | Non-Steam game setup, Game Mode launch options, Steam Input layout | 1–5, 6.1 or 6.2 |
+| 6.5 | `release-workflow` | Tag-triggered GitHub release with all builds and checksums | 1–5, 6.1–6.4 |
