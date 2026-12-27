@@ -156,7 +156,7 @@ final class DavLimits {
 
 Redirect rule (WD9): only for `PROPFIND`, `MKCOL`, `DELETE` and `GET`; only when `Location`, resolved against the request URL, equals the request URL with one `/` appended and has the same scheme, host and port; once per call. Everything else throws `StorageOtherError("The server moved this address. Check the URL of the remote.")`. `PUT` and `MOVE` are never repeated, because `PUT` has a consumed stream and `MOVE`'s `Destination` would be out of date.
 
-Cancel: the pipeline listens to `cancel.whenCancelled`. In any state it calls `request.abort(StorageCancelled())` (before the reply), or cancels the response subscription (during the body), then completes the call with `StorageCancelled`. `HttpClientRequest.abort` closes the socket, so a cancel during an upload also ends the transfer on the wire. A cancel that arrives while waiting for a pooled connection is handled by awaiting `openUrl` in a race with `whenCancelled`; the connection that eventually opens is closed.
+Cancel: the pipeline listens to `cancel.whenCancelled`. In any state it calls `request.abort(StorageCancelled())` (before the reply), or cancels the response subscription (during the body), then completes the call with `StorageCancelled`. `HttpClientRequest.abort` closes the socket, so a cancel during an upload also ends the transfer on the wire. A cancel that arrives while waiting for a connection is handled by awaiting `openUrl` in a race with `whenCancelled`. The call throws `StorageCancelled` at once, and the request that opens later is aborted. `HttpClient.close(force: true)` is not used for this: it cancels every request of the client (spike d1), which is right only for `close()`.
 
 ## 6. Operations (`webdav_storage.dart`)
 
@@ -270,7 +270,16 @@ final reply = await req.close().timeout(putReply)
 
 `HttpClientRequest.addStream` pulls the next chunk only after the previous one is written to the socket, so memory holds one chunk of the caller's stream plus the socket buffer. `map` is used, not an `async*` wrapper, for the reason `StorageFolderRemote` documents: a cancel must reach the source stream.
 
-A server may answer before it has read the body (401 was avoided by preemptive auth, but 403, 413, 507 and 409 come early). In `dart:io`, `request.done` completes with the response as soon as the headers arrive, and the write may then fail with a `SocketException` (broken pipe) or continue. The pipeline subscribes to `done`: when it completes with a status that is not 2xx while the body is still going, the pipeline aborts the request and maps that status, so the user sees "no space" rather than "connection broke" (WD7.7). If the write fails first, the pipeline waits up to 1 second for `done` to complete with the early reply before it maps the write error. **This behavior of `dart:io` is the main technical risk of this spec; task 2 is a spike that checks it against the fake server before the rest is built** (section 11, point 1).
+A server may answer before it has read the body (403, 409, 413 and 507 come early). **The spike (section 11, point 1) showed that `dart:io` cannot show that reply during the upload**:
+
+- When the server keeps reading, `request.done` completes only after the whole body is written (a 100 MiB `PUT` at 50 ms per MiB: `addStream` finished at 5152 ms, `done` fired with the 507 at 5159 ms). The correct status arrives, but only after all the bytes were sent.
+- When the server replies and then closes the socket (what many servers do for 413 and 507), `addStream` fails with a `SocketException` (`Broken pipe` or `Connection reset by peer`) and `request.close()` and `request.done` then **never complete** (the spike's 5 second timeout fired). The early status is lost.
+
+So the pipeline does this:
+
+1. After any write error, it calls `request.abort()` and does not await `close()` or `done` without a timeout. An un-timed `await close()` would hang.
+2. A write error maps to `StorageNetworkError` ("The connection to the server broke. Try again."), even when the real cause was a 507 or 413. This is the documented limit of WD7.7: the no-space message appears when the server reads the whole body first, and not when it closes the socket early.
+3. After a write error, the engine's retry runs the same `PUT` again, which gives the same error. To help the user find the cause, `upload` runs one `PROPFIND` `Depth: 0` on the parent folder after a write error, with the 5 second `cleanup` limit. A 401, 403 or 404 from it replaces the network error with the matching authentication or not-found error. A 207 keeps the network error. A quota check with `quota-available-bytes` (RFC 4331) before a push would find a full server early; it is left to a later spec (section 11, point 1).
 
 Short stream (fewer bytes than `length`): `addStream` completes, `close()` throws `HttpException: Content size below specified contentLength`. The pipeline catches it, aborts, and maps it to `StorageOtherError("The data for the upload is shorter than expected.")` (the same fixed text that `StorageFolderRemote` uses in spirit). `_TooLong` maps the same way. Both go on to the cleanup `DELETE` (WD7.5).
 
@@ -387,7 +396,14 @@ Decisions (D1 and D2 are in section 3):
 
 Open points and risks:
 
-1. **`dart:io` and early replies** (section 8.1). If `request.done` does not give the early status as described, the fallback is to map the write error to `StorageNetworkError` and accept that a 507 shows as "the connection broke" for large files. The user can still run "Test connection", whose 14-byte `PUT` has no such problem. Task 2 settles this first.
+1. **`dart:io` and early replies: spike done** (section 8.1). Results, from `spike/dart_io_put_behavior.dart` and `spike/dart_io_early_reply_timing.dart` (Dart 3.14.5, Linux, plain HTTP on loopback, raw-socket server):
+   - (a) Early 507, server keeps reading: `done` and `close()` give 507 only after the last byte (all 50 or 100 MiB are sent first). Early 507 and the server closes: `addStream` throws `SocketException` (broken pipe), `close()` and `done` never complete. Handling in 8.1.
+   - (b) Server drops the socket after 5 MiB: same as the closing case, a `SocketException` from `addStream` and a `close()` that hangs.
+   - (c) Short stream: `addStream` completes, `close()` throws `HttpException: Content size below specified contentLength`. As the design assumed.
+   - (d) `abort()` during the body: the transfer stops (the server's byte count stayed equal 400 ms later), `done` fails with the abort error, within about 1 ms of the call. `abort()` while waiting for the reply: `close()` fails at once. `HttpClient.close(force: true)` while connecting: `SocketException: Connection attempt cancelled` at once, but it cancels all requests of the client.
+   - (e) `Stream.timeout` on a stalled response body throws after the limit, and leaving the `await for` closes the socket: the server saw the close.
+   - Not covered by the spike: TLS (the spike used plain HTTP, because the sandbox has no `openssl`; TLS changes the error text, not the order of events, but the CI run should confirm), a real server's early replies, and Android.
+   - Open: a quota check before a push (`quota-available-bytes`) would give a clear "no space" before any upload. It is not in this spec.
 2. **Memory** of `dart:io` `addStream`: the claim that it holds one chunk is documented behavior but is checked by the `large` test, not assumed.
 3. **CI recipe.** The `rclone/rclone` image tag, its `--cert`/`--key` flags, and `localhost` resolution inside the runner are not tested in this repository. The first CI run confirms them. If rclone's TLS proves difficult, run it behind `caddy` or fall back to a plain-HTTP loopback test with the same contract, which needs a test-only hook for `http://` that is not in this spec's public API.
 4. **`putReply` of 10 minutes** is a guess. `webdav-compat` tunes it on Nextcloud and Synology.

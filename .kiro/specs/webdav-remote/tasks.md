@@ -9,9 +9,10 @@ Nothing is built yet. When a task is done, change `[ ]` to `[x]` and add a line 
   - Tests: every row of the endpoint table; a table of awkward names (space, `#`, `?`, `%`, `+`, `&`, `;`, quotes, accents, CJK, an emoji, trailing dot, a name of 255 bytes) through `urlFor` and back through `Uri.parse(...).pathSegments`; `decodeHref` for absolute URLs, lower-case hex, `%zz`, non-UTF-8 bytes, `+`; `StorageAuthFailed` default reason.
   - _Requirements: WD3, WD10.2_
 
-- [ ] 2. Spike: early replies and abort in `dart:io`
-  - A throwaway test against a minimal `HttpServer.bindSecure` on loopback (the start of `FakeWebDavServer`, with the certificate fixtures and `tool/make_webdav_test_certs.sh`). Check, with a 50 MiB `PUT`: (a) a server that answers 507 right after the headers: does `request.done` complete with the status while `addStream` is still going, and does `abort` stop the transfer; (b) a server that closes the socket mid-body: which exception arrives and from where; (c) a short stream with `contentLength` set: which exception; (d) `abort` during `openUrl`, during the body and during the reply; (e) `Stream.timeout` on a stalled response body closes the socket.
-  - Write the results into design 8.1 and 11 point 1, and adjust the pipeline in task 4 to what was found. If (a) fails, use the fallback in 11 point 1 and say so in the design.
+- [x] 2. Spike: early replies and abort in `dart:io`
+  - Done in the authoring sandbox with Dart 3.14.5 against a raw-socket server on plain HTTP (no `openssl` for TLS). Scripts in `spike/`, results in design 11 point 1, handling in design 8.1.
+  - Findings: an early reply is visible only after the whole body is sent (and is lost when the server closes the socket, where `close()` hangs). `abort()` works in every state. A short stream gives `HttpException` from `close()`. `Stream.timeout` closes the socket.
+  - Run here. Still to do when the fake server exists (task 3): repeat (a) to (e) over TLS in the fake server tests.
   - _Requirements: WD7.7, WD11.2_
 
 - [ ] 3. Fake server and contract run for the simple paths
@@ -35,7 +36,7 @@ Nothing is built yet. When a task is done, change `[ ]` to `[x]` and add a line 
 
 - [ ] 7. Upload and download
   - `upload` with the length checks, early reply handling, cleanup `DELETE`, size check with `HEAD` fallback, progress (design 6.2, 8.1). `download` with the `StreamController` (design 8.3).
-  - Tests: contract; wrong length both ways; 507 before the body is read; cancel during the body leaves no file on a server that keeps partial files; a dropped connection gives `StorageNetworkError` and no `DELETE`, and a second `upload` replaces the file (WD14.5); wrong size after `PUT`; no size reported (log line once); download cut short with and without `Content-Length`; cancel and pause reach the socket; progress rises and ends at `length`; `Accept-Encoding: identity` and no decompression of a `Content-Encoding: gzip` answer.
+  - Tests: contract; wrong length both ways; 507 with the server reading on, and 507 with the server closing (network error after a parent `PROPFIND`, design 8.1); cancel during the body leaves no file on a server that keeps partial files; a dropped connection gives `StorageNetworkError` and no `DELETE`, and a second `upload` replaces the file (WD14.5); wrong size after `PUT`; no size reported (log line once); download cut short with and without `Content-Length`; cancel and pause reach the socket; progress rises and ends at `length`; `Accept-Encoding: identity` and no decompression of a `Content-Encoding: gzip` answer.
   - _Requirements: WD7, WD8, WD14.5_
 
 - [ ] 8. Wiring and connection test
