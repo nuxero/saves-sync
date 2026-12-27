@@ -89,7 +89,9 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     env:
-      RCLONE_VERSION: "1.68.2"
+      # Not named RCLONE_*: rclone reads every RCLONE_* variable as a flag, and
+      # RCLONE_VERSION became `--version`.
+      WEBDAV_RCLONE_RELEASE: "1.68.2"
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -100,13 +102,13 @@ jobs:
       - run: flutter pub get
       - name: Start rclone serve webdav over HTTPS
         run: |
-          curl -fsSL -o rclone.zip "https://downloads.rclone.org/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-linux-amd64.zip"
+          curl -fsSL -o rclone.zip "https://downloads.rclone.org/v${WEBDAV_RCLONE_RELEASE}/rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64.zip"
           unzip -q rclone.zip
           PW="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
           echo "::add-mask::$PW"
           echo "WEBDAV_TEST_PASSWORD=$PW" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/dav"
-          nohup "./rclone-v${RCLONE_VERSION}-linux-amd64/rclone" serve webdav "$RUNNER_TEMP/dav" \
+          nohup "./rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64/rclone" serve webdav "$RUNNER_TEMP/dav" \
             --addr 127.0.0.1:8443 \
             --cert test/fixtures/webdav/server.pem --key test/fixtures/webdav/server.key \
             --user test --pass "$PW" > "$RUNNER_TEMP/rclone.log" 2>&1 &
