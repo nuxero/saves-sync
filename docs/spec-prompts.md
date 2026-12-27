@@ -160,8 +160,8 @@ Cover:
   action (R10.4): wrong credentials, server unreachable, no space (507), forbidden,
   not found.
 - Transient failures: define which status codes and errors count as transient and
-  map them to StorageNetworkError. The retry loop itself (R10.3) belongs to
-  "sync-engine", as project-foundation section 6.2 states.
+  map them to StorageNetworkError. The retry loop itself (R10.3) belongs to the
+  sync engine ("snapshot-listing"), as project-foundation section 6.2 states.
 - The WebDAV part of "Test connection" (R2.5): run testRemoteStorage from
   "folder-access" against the WebDAV remote and fix anything it finds.
 - Never log passwords or Authorization headers (R9.3).
@@ -244,96 +244,368 @@ including special characters in names and the dropped-connection test from
 
 ---
 
-## Spec 4: `sync-engine`
+## Spec 4: sync engine, split into five specs
+
+Spec 4 is split into five specs so that each one becomes its own reviewable PR. Together they cover what the original `sync-engine` prompt covered. Build them in order. Each one reads all the completed specs before it.
+
+Rules that apply to all five:
+- The engine uses only the folder access and remote storage interfaces, so it works the same for both remote types.
+- No UI work. Expose an API the UI can call and observe. Confirmations are returned to the caller as decisions to make; the engine never shows UI itself.
+- Testing uses in-memory fakes of both interfaces with injected failures at every step, plus integration tests with a temporary-folder storage folder remote and a containerized WebDAV server from "webdav-compat".
+
+---
+
+### Spec 4.1: `snapshot-listing`
 
 ```
-Create a spec named "sync-engine" for Save Sync. Read docs/requirements.md and
-the completed "project-foundation", "folder-access", "secret-store",
-"webdav-remote", "webdav-tls" and "webdav-compat" specs first. The engine uses
-only the folder access and remote storage interfaces, so it works the same for
-both remote types.
+Create a spec named "snapshot-listing" for Save Sync. Read docs/requirements.md
+and all completed specs first ("project-foundation", "folder-access",
+"secret-store", "webdav-remote", "webdav-tls", "webdav-compat").
 
-Goal: push, pull, snapshot listing, local backups and retention, with the safety
-rules from the requirements. No UI work; expose an API the UI can call and observe.
+Goal: list a game's snapshots on its remote, and set up the shared pieces that the
+later sync engine specs build on. No push or pull yet. No UI work; expose an API
+the UI can call and observe.
 
 Cover:
-- Push (R4): name the snapshot, upload the full tree into `.partial-<name>`, check
-  sizes, rename, and handle the empty-folder warning (R4.5), clock warning (R4.6),
-  name collision (R4.7), progress and cancel (R4.8), cleanup on failure (R4.9),
-  and read-only access to the target folder (R4.10).
-- Snapshot listing (R5.1–R5.5): parse, filter, sort, default to the newest, and
-  get file count and size, loaded after the list when that is slow.
-- Pull (R5.6–R5.13), in this order (R5.9): run the folder overlap check from
-  "folder-access" (R3.10), list the snapshot's files on the remote and compute a
-  plan (files to overwrite, add, delete), get the user's confirmation, download to
-  a temporary folder in app storage and check it, back up the target, apply as an
-  exact copy, restore from the backup if applying fails, and record the applied
-  snapshot. Run the overlap check before push and backup restore too.
-- Local backups (R6): store, keep the newest N per game, restore with the same
-  rules as a pull, and check free space first (R6.4).
-- Remote retention (R7): after a successful push, keep the new snapshot plus the
-  newest N−1 others, even when the new one sorts oldest because of clock skew
-  (R7.2); write this selection as a pure, unit-tested function; delete a single snapshot, and list and delete partial snapshots
-  older than 24 hours.
-- Operation model: one operation at a time per game; progress as a stream (files
-  and bytes); cancel tokens; results and errors as typed values the UI can show
-  (R10.4); entries written to the operation log (R10.5).
-- Interruption behavior (R10.6): define what state the remote, temporary folders
-  and target folder are left in if the app is killed at each step, and how the
-  next start cleans up.
-- Confirmations (R4.5, R4.6, R5.9) are returned to the caller as decisions to make;
-  the engine never shows UI itself.
+- Building a RemoteStorage from a Remote model (storage folder or WebDAV, with the
+  password from the secret store). "folder-access" left this to the sync engine.
+- A retry helper for transient failures: 3 attempts with increasing delays,
+  retrying StorageNetworkError only (R10.3). Later specs reuse it.
+- Snapshot listing (R5.1–R5.5): list the game folder, parse names with the
+  SnapshotName rules, ignore `.partial-` and non-matching names, sort, default to
+  the newest, and report "no snapshots" as its own result.
+- File count and total size per snapshot, loaded after the list when that is slow,
+  with cancel when the user leaves the list.
+- A missing game folder on the remote counts as "no snapshots", not an error.
+- Errors as typed values the UI can show (R10.4) and entries in the operation log
+  (R10.5).
 
-Out of scope: screens and widgets, packaging.
+Out of scope: push, pull, backups, retention, UI screens.
 
-Testing: unit tests with in-memory fakes of both interfaces, including injected
-failures at every step of push and pull; integration tests with a temporary-folder
-storage folder remote and a containerized WebDAV server. Include a 10,000-file
-snapshot (R10.2).
+Testing: unit tests with in-memory fakes, including injected failures and retries;
+integration tests with a temporary-folder storage folder remote and a
+containerized WebDAV server. Include a remote with 10,000 files across snapshots
+(R10.2) and folders that look like snapshots but are not.
 ```
 
 ---
 
-## Spec 5: `controller-ui`
+### Spec 4.2: `push`
 
 ```
-Create a spec named "controller-ui" for Save Sync. Read docs/requirements.md and
-all completed specs first ("project-foundation", "folder-access", "secret-store",
-"webdav-remote", "webdav-tls", "webdav-compat", "sync-engine"). Build the full UI
-on top of the sync engine API.
+Create a spec named "push" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "snapshot-listing". The engine uses only the
+folder access and remote storage interfaces, so it works the same for both remote
+types.
 
-Goal: a UI that works fully with a gamepad on a SteamOS-like Linux system and an
-Android handheld, and also with touch, mouse and keyboard (R8).
+Goal: push a game's target folder to its remote as a new snapshot, and define the
+operation model that pull and restore reuse. No UI work; expose an API the UI can
+call and observe.
 
 Cover:
-- Screens: first run (device name), game list (with last push and pull times,
-  R8.6), game detail (push, pull, backups, settings), add and edit game (label
-  with live folder name preview R3.4, remote, target folder picker, retention N,
-  rename warning R3.9), remote list and add and edit (WebDAV and storage folder
-  forms, test connection, http warning, certificate trust), snapshot picker for
-  pull (newest selected by default, R5.1–R5.2), pull confirmation with the
-  overwrite, add and delete counts (R5.9), progress with cancel, local backups
-  list with restore, partial snapshot cleanup, settings, and log viewer.
-- Controller navigation: D-pad and stick focus movement, A confirm, B back,
-  shoulder buttons for tabs, always-visible focus (R8.1, R8.3). Describe how
+- Operation model: one operation at a time per game; progress as a stream (files
+  and bytes); cancel tokens; results and errors as typed values the UI can show
+  (R10.4); entries written to the operation log (R10.5). Confirmations are
+  returned to the caller as decisions to make; the engine never shows UI itself.
+- Run the folder overlap check from "folder-access" before anything else (R3.10).
+- Push (R4): name the snapshot, upload the full tree into `.partial-<name>`, check
+  sizes, rename, and handle the empty-folder warning (R4.5), clock warning using
+  the newest snapshot from "snapshot-listing" (R4.6), name collision (R4.7),
+  progress and cancel (R4.8), cleanup on failure (R4.9), and read-only access to
+  the target folder (R4.10).
+- Interruption behavior (R10.6): define what state the remote is left in if the
+  app is killed at each step of a push. Add a startup recovery step that later
+  specs extend.
+
+Out of scope: remote retention after push (spec "remote-retention"), pull,
+backups, UI screens.
+
+Testing: unit tests with in-memory fakes of both interfaces, including injected
+failures at every step of push; integration tests with a temporary-folder storage
+folder remote and a containerized WebDAV server. Include a 10,000-file push
+(R10.2) and a cancel mid-upload.
+```
+
+---
+
+### Spec 4.3: `remote-retention`
+
+```
+Create a spec named "remote-retention" for Save Sync. Read docs/requirements.md and
+all completed specs first, including "snapshot-listing" and "push".
+
+Goal: keep each game's remote folder from filling up, and let the user clean up by
+hand. No UI work; expose an API the UI can call and observe.
+
+Cover:
+- After a successful push, keep the new snapshot plus the newest N−1 others, even
+  when the new one sorts oldest because of clock skew (R7.1, R7.2). Write this
+  selection as a pure, unit-tested function. A retention failure does not turn a
+  successful push into a failed one; define how it is reported.
+- Delete a single snapshot (R7.3). The confirmation is returned to the caller.
+- List partial snapshots older than 24 hours, using the time in the partial name,
+  and delete them (R7.4).
+- Use the operation model and retry helper from the earlier specs, and write
+  entries to the operation log (R10.5).
+
+Out of scope: pull, backups, UI screens.
+
+Testing: table-driven tests for the selection function (N of 1, N larger than the
+count, the new snapshot sorting oldest, same-second timestamps from two devices);
+unit tests with fakes, including a delete that fails partway; integration tests
+with both remote types.
+```
+
+---
+
+### Spec 4.4: `pull`
+
+```
+Create a spec named "pull" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "snapshot-listing" and "push". The engine uses
+only the folder access and remote storage interfaces.
+
+Goal: apply a snapshot to a game's target folder safely, with a local backup
+first. No UI work; expose an API the UI can call and observe.
+
+Cover:
+- Pull (R5.6–R5.13), in this order (R5.9): run the folder overlap check (R3.10),
+  list the snapshot's files on the remote and compute a plan (files to overwrite,
+  add, delete) as a pure, unit-tested function, return the plan for the user's
+  confirmation, download to a temporary folder in app storage and check it, back
+  up the target, apply as an exact copy, restore from the backup if applying
+  fails, and record the applied snapshot.
+- Local backups as far as pull needs them (R6.1, R6.2, R6.4): store the backup in
+  app-private storage, keep the newest N per game, and check free space for the
+  backup and the download before changing anything.
+- Design the apply-as-exact-copy step so "backup-restore" can reuse it.
+- Use the operation model from "push": progress, cancel during the download
+  (R5.12), typed results and operation log entries.
+- Interruption behavior (R10.6): define what state the temporary folder, the
+  backups and the target folder are left in if the app is killed at each step,
+  and extend the startup recovery step to clean up.
+
+Out of scope: restoring a backup on user request (spec "backup-restore"), UI
+screens.
+
+Testing: unit tests with in-memory fakes, including injected failures at every
+step of pull (download, backup, apply partway); integration tests with both remote
+types. Include a 10,000-file snapshot (R10.2), not enough free space, and a
+target folder with files the snapshot does not contain.
+```
+
+---
+
+### Spec 4.5: `backup-restore`
+
+```
+Create a spec named "backup-restore" for Save Sync. Read docs/requirements.md and
+all completed specs first, including "pull".
+
+Goal: let the user undo a pull by restoring a local backup. No UI work; expose an
+API the UI can call and observe.
+
+Cover:
+- List a game's local backups with their time, file count and size.
+- Restore a backup into the target folder with the same rules as a pull (R6.3):
+  folder overlap check first (R3.10), a plan to confirm, a backup of the current
+  target, the exact-copy step from "pull", and rollback if applying fails.
+- Free-space check before changing anything (R6.4).
+- Delete a game's local backups when the game is deleted (R3.8).
+- Use the operation model, typed results and operation log entries from the
+  earlier specs.
+
+Out of scope: UI screens.
+
+Testing: unit tests with fakes, including a restore that fails partway and rolls
+back; a test that restoring does not push the backup count past N; an integration
+test on a temporary folder.
+```
+
+---
+
+## Spec 5: controller UI, split into six specs
+
+Spec 5 is split into six specs so that each one becomes its own reviewable PR. Together they cover what the original `controller-ui` prompt covered. Build them in order. Each one reads all the completed specs before it.
+
+Rules that apply to all six:
+- Every screen works fully with a gamepad on a SteamOS-like Linux system and an Android handheld, and also with touch, mouse and keyboard (R8).
+- Screens use the focus system, layout rules and error display from "ui-shell". Local times everywhere (R8.7); plain-language errors with an action (R10.4).
+- No changes to sync engine behavior.
+- Testing: widget tests that drive each screen with simulated D-pad and button events only, golden tests at 1280×800 and one Android handheld resolution, and new items in the manual test checklist from "ui-shell".
+
+---
+
+### Spec 5.1: `ui-shell`
+
+```
+Create a spec named "ui-shell" for Save Sync. Read docs/requirements.md and all
+completed specs first (spec 1, 2, 3.1–3.4 and 4.1–4.5).
+
+Goal: the app frame and input handling that every screen builds on. Only
+placeholder screens; the real screens come in later specs.
+
+Cover:
+- App shell: navigation between screens, B to go back, shoulder buttons for tabs
+  where tabs exist (R8.1).
+- Controller navigation: D-pad and stick focus movement, A confirm, always-visible
+  focus (R8.1, R8.3), alongside touch, mouse and keyboard (R8.2). Describe how
   gamepad input reaches Flutter on Linux (SDL or evdev through a plugin or
   platform channel) and on Android (key events), and verify on Steam Input in Game
   Mode, where the controller may appear as a virtual gamepad or as keyboard and
   mouse.
-- Text entry with a controller (R8.5): Steam's on-screen keyboard in Game Mode
-  where it can be triggered, the Android IME, and a built-in on-screen keyboard as
-  a fallback.
 - Layout for 1280×800 and Android handheld landscape resolutions (R8.8);
   fullscreen in Game Mode and windowed in Desktop Mode (R8.4).
-- Local times everywhere (R8.7); plain-language errors with an action (R10.4);
-  "needs attention" state for lost folder access (R3.7).
-- At most two inputs from the game list to push or pull (R8.6).
+- Shared building blocks: local time formatting (R8.7), an error display with a
+  plain-language message and an action (R10.4), a confirmation dialog for the
+  engine's decisions, and a progress view with cancel.
+
+Out of scope: text entry (spec "text-entry"), real screens, changes to sync engine
+behavior, packaging.
+
+Testing: widget tests for focus movement with simulated D-pad and button events
+only; golden tests of the shell and building blocks at 1280×800 and one Android
+handheld resolution; a manual test checklist for Steam Deck-style Game Mode and a
+real Android handheld, which later specs add to.
+```
+
+---
+
+### Spec 5.2: `text-entry`
+
+```
+Create a spec named "text-entry" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "ui-shell".
+
+Goal: let the user type with a controller (R8.5), and use it on the screens that
+already exist.
+
+Cover:
+- Steam's on-screen keyboard in Game Mode where it can be triggered, the Android
+  IME, and a built-in on-screen keyboard as a fallback. Define how the app picks
+  one.
+- A text field component that opens the right keyboard on A and keeps focus
+  visible.
+- Rebuild the first-run device name screen and the device name setting from
+  "project-foundation" with it (R1.1–R1.3).
+
+Out of scope: other screens, changes to sync engine behavior.
+
+Testing: widget tests that enter a device name with simulated D-pad and button
+events only, including invalid characters; golden tests at both resolutions;
+manual checklist items for Steam's keyboard in Game Mode and the Android IME.
+```
+
+---
+
+### Spec 5.3: `remotes-ui`
+
+```
+Create a spec named "remotes-ui" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "ui-shell" and "text-entry".
+
+Goal: the screens to manage remotes.
+
+Cover:
+- Remote list, and add and edit forms for WebDAV and storage folder remotes
+  (R2.1–R2.4), using the folder picker from "folder-access".
+- Test connection with a result per step (R2.5).
+- The http:// warning and confirmation (R2.6) and the certificate trust prompt
+  with fingerprint (R2.8), using the data from "webdav-tls".
+- The notice when passwords are kept in the encrypted fallback file (R9.2).
+- Deleting a remote that games still use: list those games and confirm (R2.7).
+
+Out of scope: game screens, changes to sync engine behavior.
+
+Testing: widget tests driving every screen with simulated D-pad and button events
+only, including a failed connection test and an untrusted certificate; golden
+tests at both resolutions.
+```
+
+---
+
+### Spec 5.4: `games-ui`
+
+```
+Create a spec named "games-ui" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "remotes-ui".
+
+Goal: the main screen and the screens to manage games.
+
+Cover:
+- Game list with last push and pull times (R8.6, R5.13). This is the main screen.
+- Game detail, with the entry points for push, pull, backups and settings. Push
+  and pull are placeholders until "sync-ui", but must be reachable in at most two
+  inputs from the game list (R8.6).
+- Add and edit game: label with live folder name preview (R3.4), duplicate check
+  (R3.5), remote, target folder picker, folder overlap check on save (R3.10),
+  remote retention N (R7.1), local backup count (R6.2), and the rename warning
+  (R3.9).
+- Deleting a game (R3.8).
+- The "needs attention" state for lost folder access, with a way to pick the
+  folder again (R3.7).
+
+Out of scope: push and pull flows, changes to sync engine behavior.
+
+Testing: widget tests driving every screen with simulated D-pad and button events
+only, including an overlapping folder and a label that becomes empty; golden
+tests at both resolutions.
+```
+
+---
+
+### Spec 5.5: `sync-ui`
+
+```
+Create a spec named "sync-ui" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "games-ui".
+
+Goal: the push and pull flows.
+
+Cover:
+- Push: the empty-folder and clock confirmations (R4.5, R4.6), progress with files
+  and bytes and cancel (R4.8), and the result.
+- Snapshot picker for pull: newest selected by default, local date and time,
+  device name, file count and size loaded after the list (R5.1–R5.2), and the
+  "no snapshots" state (R5.5).
+- Pull confirmation with the overwrite, add and delete counts (R5.9), progress
+  with cancel during the download (R5.12), and the result, including a rollback
+  after a failed apply (R5.11).
+- Not enough free space, with how much is needed (R6.4).
+- Push and pull in at most two inputs from the game list (R8.6).
+
+Out of scope: backups, snapshot deletion, partial cleanup, changes to sync engine
+behavior.
+
+Testing: widget tests driving every flow with simulated D-pad and button events
+only, including cancel and failure results; golden tests at both resolutions;
+manual checklist items for a push and pull between a Linux device and an Android
+handheld.
+```
+
+---
+
+### Spec 5.6: `maintenance-ui`
+
+```
+Create a spec named "maintenance-ui" for Save Sync. Read docs/requirements.md and
+all completed specs first, including "sync-ui".
+
+Goal: the remaining screens for cleanup, recovery and diagnostics.
+
+Cover:
+- Local backups list with restore, using the same confirmation and progress views
+  as pull (R6.3).
+- Delete a single snapshot from the snapshot list, after confirmation (R7.3).
+- Partial snapshots older than 24 hours, with delete (R7.4).
+- Log viewer (R10.5).
+- The settings screen, gathering the device name and any app-wide settings.
 
 Out of scope: changes to sync engine behavior, packaging.
 
 Testing: widget tests driving every screen with simulated D-pad and button events
-only, golden tests at 1280×800 and one Android handheld resolution, and a manual
-test checklist for Steam Deck–style Game Mode and a real Android handheld.
+only; golden tests at both resolutions; a final pass over the manual test
+checklist for Steam Deck-style Game Mode and a real Android handheld.
 ```
 
 ---
