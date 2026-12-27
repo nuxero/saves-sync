@@ -610,34 +610,158 @@ checklist for Steam Deck-style Game Mode and a real Android handheld.
 
 ---
 
-## Spec 6: `packaging`
+## Spec 6: packaging, split into five specs
+
+Spec 6 is split into five specs so that each one becomes its own reviewable PR. Together they cover what the original `packaging` prompt covered. 6.1, 6.2 and 6.3 can be built in any order. 6.4 needs at least one Linux build, and 6.5 comes last.
+
+Rules that apply to all five:
+- Read docs/requirements.md and all completed specs first.
+- Configuration survives app updates (R11.4). Each spec shows this for its own format.
+- Each spec adds its install and update guide to the README.
+- Out of scope everywhere: app store publishing (Flathub, Google Play, F-Droid). Note what would be needed later.
+- Testing: install and launch smoke tests in CI where possible, and a manual checklist for a clean install, an update that keeps config, and (on Linux) a Game Mode launch.
+
+---
+
+### Spec 6.1: `flatpak`
 
 ```
-Create a spec named "packaging" for Save Sync. Read docs/requirements.md and all
-completed specs first. Produce installable builds for both platforms and a release
-workflow.
+Create a spec named "flatpak" for Save Sync. Read docs/requirements.md and all
+completed specs first.
+
+Goal: an installable Flatpak bundle of the Linux build (R11.1).
 
 Cover:
-- Flatpak (R11.1): manifest, runtime choice, and the smallest set of
-  permissions needed: network, portals for folder access, Secret Service over
-  D-Bus, and gamepad device access. Justify each permission and confirm that
-  folder access from the "folder-access" spec works under these permissions.
-- AppImage (R11.1): build, bundled libraries, and behavior when libsecret is
-  missing (fallback from R9.2).
-- Steam setup (R11.2): user-facing instructions and, if practical, a helper that
-  adds Save Sync as a non-Steam game with the right launch options for Game Mode
-  fullscreen; recommended Steam Input layout.
-- Android (R11.3): release signing with keys kept in CI secrets, not in the
-  repo; versioning; signed APK output; minimal permissions (R9.4).
-- Config survival across updates on both platforms (R11.4), including Flatpak
-  data paths and Android app data.
-- GitHub Actions release workflow: on a version tag, build the Flatpak bundle,
-  AppImage and signed APK, and attach them to a GitHub release with checksums.
-- An install and update guide for each platform in the README.
+- Manifest and runtime choice, building the Flutter Linux release inside the
+  Flatpak build.
+- The smallest set of permissions needed: network, portals for folder access,
+  Secret Service over D-Bus, and gamepad device access. Justify each permission
+  and confirm that folder access from the "folder-access" spec and the secret
+  store from "secret-store" work under these permissions.
+- Config survival across updates (R11.4), including Flatpak data paths.
+- A CI job that builds the bundle.
+- The Flatpak install and update guide in the README.
+
+Out of scope: AppImage, Steam setup, the release workflow, Flathub publishing (note
+what would be needed later).
+
+Testing: install and launch smoke test of the bundle in CI; a manual checklist for
+a clean install, an update that keeps config, folder picking through the portal,
+and a Game Mode launch.
+```
+
+---
+
+### Spec 6.2: `appimage`
+
+```
+Create a spec named "appimage" for Save Sync. Read docs/requirements.md and all
+completed specs first.
+
+Goal: an AppImage of the Linux build that runs without changes to the read-only
+system partition (R11.1).
+
+Cover:
+- Build tool choice and the libraries to bundle, and which ones must come from the
+  host system. Target SteamOS and common desktop distributions.
+- Behavior when libsecret or the Secret Service is missing: the encrypted file
+  fallback from "secret-store" (R9.2).
+- Gamepad input from "ui-shell" working from the AppImage.
+- Config survival across updates (R11.4): where config lives, and that replacing
+  the AppImage file keeps it.
+- A CI job that builds the AppImage.
+- The AppImage install and update guide in the README.
+
+Out of scope: Flatpak, Steam setup, the release workflow.
+
+Testing: a CI smoke test that launches the AppImage on a clean container image; a
+manual checklist for a clean install on SteamOS, an update that keeps config, and
+a run without Secret Service.
+```
+
+---
+
+### Spec 6.3: `android-release`
+
+```
+Create a spec named "android-release" for Save Sync. Read docs/requirements.md
+and all completed specs first.
+
+Goal: a signed APK for sideloading on Android 10 (API 29) and later (R11.3).
+
+Cover:
+- Release signing with keys kept in CI secrets, not in the repo, and how a
+  maintainer creates and backs up the key. Explain why losing the key blocks
+  updates.
+- Versioning: how the app version maps to versionName and versionCode.
+- The smallest set of permissions (R9.4): list every permission in the merged
+  manifest, including ones added by plugins, and justify or remove each.
+- Config survival across updates (R11.4): Android app data, kept folder
+  permissions from "folder-access", and Keystore entries from "secret-store".
+- A CI job that builds the signed APK.
+- The Android install and update guide in the README.
+
+Out of scope: Linux builds, the release workflow, Google Play and F-Droid (note
+what would be needed later).
+
+Testing: a CI check of the merged manifest permissions; an install and launch
+smoke test on an emulator; a manual checklist for a clean install, an update over
+an older signed APK that keeps config and folder access, and a real Android
+handheld.
+```
+
+---
+
+### Spec 6.4: `steam-setup`
+
+```
+Create a spec named "steam-setup" for Save Sync. Read docs/requirements.md and all
+completed specs first, including "flatpak" or "appimage".
+
+Goal: let users add Save Sync to Steam as a non-Steam game and use it in Game Mode
+(R11.2).
+
+Cover:
+- User-facing instructions for the Flatpak and the AppImage, with the launch
+  options for fullscreen in Game Mode (R8.4).
+- If practical, a helper that adds Save Sync as a non-Steam game. Explain how it
+  edits Steam's shortcuts file, what happens while Steam is running, and how to
+  undo it. If it is not practical, explain why.
+- A recommended Steam Input layout that matches the controls from "ui-shell"
+  (R8.1), and how a user applies it.
+- The Steam section of the README.
+
+Out of scope: Steam store publishing, the release workflow.
+
+Testing: unit tests for the helper if there is one, against sample shortcuts
+files; a manual checklist for adding the app, launching it in Game Mode, using it
+with the recommended layout, and switching back to Desktop Mode.
+```
+
+---
+
+### Spec 6.5: `release-workflow`
+
+```
+Create a spec named "release-workflow" for Save Sync. Read docs/requirements.md
+and all completed specs first, including "flatpak", "appimage", "android-release"
+and "steam-setup".
+
+Goal: one GitHub Actions workflow that publishes a release from a version tag.
+
+Cover:
+- On a version tag, build the Flatpak bundle, AppImage and signed APK with the CI
+  jobs from the earlier specs, and attach them to a GitHub release with checksums.
+- Fail the release when the tag does not match the app version.
+- Release notes: where they come from.
+- Secrets the workflow needs, and that they are not available to pull requests
+  from forks.
+- A short release guide for maintainers in the README or docs.
 
 Out of scope: app store publishing (Flathub, Google Play, F-Droid). Note what
 would be needed later.
 
-Testing: install and launch smoke tests in CI where possible; a manual checklist
-for a clean install, an update that keeps config, and Game Mode launch.
+Testing: a dry run of the workflow on a test tag or in a fork; a check that the
+checksums match the attached files; a manual checklist for installing each
+artifact from the release page.
 ```
