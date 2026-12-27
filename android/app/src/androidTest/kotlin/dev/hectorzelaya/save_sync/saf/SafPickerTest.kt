@@ -36,7 +36,8 @@ import java.util.regex.Pattern
  * operations on the picked folder.
  *
  * The button texts are those of the AOSP picker on the emulator images used in
- * CI: "Select" on Android 10, "Use this folder" later, then "Allow". A device
+ * CI: "Allow access to "<folder>"" on Android 10, "Use this folder" later,
+ * then "Allow" in the confirmation dialog. A device
  * with another picker may need other texts.
  */
 @RunWith(AndroidJUnit4::class)
@@ -83,7 +84,9 @@ class SafPickerTest {
     }
 
     private fun tapUseThisFolder() =
-        tap("(?i)(use this folder|select)", "\"Use this folder\" or \"Select\"")
+        // Android 11 and later: "Use this folder". Android 10: "Allow access to "<folder>"".
+        // By.text matches the whole text.
+        tap("(?i)(use this folder|allow access to .*)", "\"Use this folder\" or \"Allow access to\"")
 
     private fun tapAllow() = tap("(?i)allow", "\"Allow\"")
 
