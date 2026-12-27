@@ -150,6 +150,32 @@ void folderAccessContract(
         throwsA(isA<StorageCancelled>()),
       );
     });
+
+    test('a cancel while handling an entry stops the walk (FA5.10)', () async {
+      // Two files in the root and no folder: the cancel must be seen between
+      // entries and at the end, not only when the next folder is listed.
+      await write('a', [1]);
+      await write('b', [2]);
+      final CancelToken t = CancelToken();
+      final List<FolderEntry> seen = <FolderEntry>[];
+      await expectLater(
+        fa.walk(root, cancel: t).forEach((FolderEntry e) {
+          seen.add(e);
+          t.cancel();
+        }),
+        throwsA(isA<StorageCancelled>()),
+      );
+      expect(seen, hasLength(1));
+    });
+
+    test('a cancel on the last entry still ends in StorageCancelled', () async {
+      await write('a', [1]);
+      final CancelToken t = CancelToken();
+      await expectLater(
+        fa.walk(root, cancel: t).forEach((_) => t.cancel()),
+        throwsA(isA<StorageCancelled>()),
+      );
+    });
   });
 
   group('read and write', () {

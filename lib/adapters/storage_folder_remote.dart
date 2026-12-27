@@ -45,19 +45,20 @@ final class StorageFolderRemote implements RemoteStorage {
     int written = 0;
     bool failed = true;
     try {
-      Stream<List<int>> counted() async* {
-        await for (final List<int> chunk in data) {
-          written += chunk.length;
-          if (written > length) {
-            throw StorageOtherError(
-              'The data for "$path" is longer than the expected $length bytes.',
-            );
-          }
-          yield chunk;
+      // `map`, not an `async*` wrapper: cancelling an `async*` stream that
+      // waits in `await for` does not reach the source until it sends again,
+      // so a cancel during a silent source would hang.
+      final Stream<List<int>> counted = data.map((List<int> chunk) {
+        written += chunk.length;
+        if (written > length) {
+          throw StorageOtherError(
+            'The data for "$path" is longer than the expected $length bytes.',
+          );
         }
-      }
+        return chunk;
+      });
 
-      await pipeToSink(counted(), sink, cancel: cancel, onProgress: onProgress);
+      await pipeToSink(counted, sink, cancel: cancel, onProgress: onProgress);
       if (written != length) {
         throw StorageOtherError(
           'The data for "$path" is $written bytes instead of $length.',
@@ -95,6 +96,8 @@ final class StorageFolderRemote implements RemoteStorage {
       onProgress?.call(done);
       yield chunk;
     }
+    // A cancel during the last chunk (for example from onProgress) still counts.
+    cancel?.throwIfCancelled();
   }
 
   @override

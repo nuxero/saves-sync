@@ -31,6 +31,7 @@ class FakeFolderAccess implements FolderAccess {
         size: s,
       );
     }
+    cancel?.throwIfCancelled();
   }
 
   @override

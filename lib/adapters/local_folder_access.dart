@@ -198,10 +198,13 @@ class LocalFolderAccess implements FolderAccess {
       cancel?.throwIfCancelled();
       final RelPath folder = pending.removeFirst();
       for (final FolderEntry e in await list(root, folder, cancel: cancel)) {
+        // The listener may cancel while it handles an entry (FA5.10).
+        cancel?.throwIfCancelled();
         yield e;
         if (e.type == EntryType.directory) pending.add(e.path);
       }
     }
+    cancel?.throwIfCancelled();
   }
 
   @override

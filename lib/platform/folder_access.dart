@@ -6,10 +6,13 @@
 /// permission is [StorageAccessLost] (R3.7).
 library;
 
+import 'dart:async';
+
 import 'package:meta/meta.dart';
 
 import '../domain/rules/folder_overlap.dart';
 import 'storage_common.dart';
+import 'storage_exception.dart';
 
 /// Opaque folder locator: a path on Linux, a tree URI on Android.
 @immutable
@@ -120,13 +123,74 @@ Future<void> pipeToSink(
   CancelToken? cancel,
   ProgressCallback? onProgress,
 }) async {
-  int done = 0;
-  await for (final List<int> chunk in data) {
-    cancel?.throwIfCancelled();
-    sink.add(chunk);
-    await sink.flush();
-    done += chunk.length;
-    onProgress?.call(done);
-  }
   cancel?.throwIfCancelled();
+  int done = 0;
+  if (cancel == null) {
+    await for (final List<int> chunk in data) {
+      sink.add(chunk);
+      await sink.flush();
+      done += chunk.length;
+      onProgress?.call(done);
+    }
+    return;
+  }
+  // Cancellation must also end a wait for a source that has stopped sending,
+  // so the token is watched next to the stream, not only between chunks.
+  final Completer<void> result = Completer<void>();
+  Future<void>? writing;
+  late final StreamSubscription<List<int>> sub;
+  void fail(Object e, [StackTrace? st]) {
+    if (!result.isCompleted) result.completeError(e, st);
+  }
+
+  sub = data.listen(
+    (List<int> chunk) {
+      // One chunk at a time: the source waits while the sink writes.
+      sub.pause();
+      writing = () async {
+        if (cancel.isCancelled) throw const StorageCancelled();
+        sink.add(chunk);
+        await sink.flush();
+        done += chunk.length;
+        onProgress?.call(done);
+      }();
+      writing!.then(
+        (_) {
+          if (!result.isCompleted) sub.resume();
+        },
+        onError: (Object e, StackTrace st) {
+          unawaited(sub.cancel());
+          fail(e, st);
+        },
+      );
+    },
+    onError: (Object e, StackTrace st) {
+      unawaited(sub.cancel());
+      fail(e, st);
+    },
+    onDone: () {
+      if (cancel.isCancelled) {
+        fail(const StorageCancelled());
+      } else if (!result.isCompleted) {
+        result.complete();
+      }
+    },
+    cancelOnError: true,
+  );
+  unawaited(
+    cancel.whenCancelled.then((_) async {
+      if (result.isCompleted) return;
+      // Not awaited: a source may finish its cancel only when it next sends.
+      unawaited(sub.cancel());
+      // Let a write in progress finish, so writes stay in order and the
+      // caller's cleanup does not run beside it.
+      try {
+        await writing;
+      } catch (_) {
+        // Reported as cancelled below.
+      }
+      fail(const StorageCancelled());
+    }),
+  );
+  return result.future;
 }

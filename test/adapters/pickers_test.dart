@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
@@ -200,13 +201,44 @@ void main() {
       );
     });
 
-    test('pickFolder gives up after the timeout', () async {
-      handler = (c) async =>
-          Future<String?>.delayed(const Duration(seconds: 5), () => 'x');
+    test(
+      'pickFolder gives up after the timeout and cancels the native pick',
+      () async {
+        // Like the plugin: cancelPick answers the open pick with null.
+        final Completer<String?> open = Completer<String?>();
+        handler = (c) {
+          if (c.method == 'pickFolder') return open.future;
+          if (!open.isCompleted) open.complete(null);
+          return null;
+        };
+        expect(
+          await AndroidFolderPicker(timeout: const Duration(milliseconds: 50))
+              .pickFolder(),
+          isNull,
+        );
+        expect(calls.map((c) => c.method), <String>[
+          'pickFolder',
+          'cancelPick',
+        ]);
+      },
+    );
+
+    test('a folder saved while the timeout fires is still returned', () async {
+      // The native side was already persisting the grant: cancelPick finds no
+      // open pick, and the pick answers with the URI.
+      final Completer<String?> open = Completer<String?>();
+      handler = (c) {
+        if (c.method == 'pickFolder') return open.future;
+        Future<void>.delayed(
+          const Duration(milliseconds: 10),
+          () => open.complete('content://x/tree/late'),
+        );
+        return null;
+      };
       expect(
         await AndroidFolderPicker(timeout: const Duration(milliseconds: 50))
             .pickFolder(),
-        isNull,
+        const FolderRef('content://x/tree/late'),
       );
     });
 

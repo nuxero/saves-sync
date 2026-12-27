@@ -34,7 +34,9 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
     private val nextHandle = AtomicLong(1)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    /** The open pick. Guarded by [pickLock]: calls, results and cancels run on different threads. */
     private var pending: MethodChannel.Result? = null
+    private val pickLock = Any()
 
     override fun onAttachedToEngine(b: FlutterPlugin.FlutterPluginBinding) {
         resolver = b.applicationContext.contentResolver
@@ -75,6 +77,10 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
         try {
             when (call.method) {
                 "pickFolder" -> pickFolder(call.argument<String>("initial"), result)
+                "cancelPick" -> {
+                    cancelPick()
+                    result.success(null)
+                }
                 "releaseFolder" -> {
                     releaseFolder(call.argument<String>("root")!!)
                     result.success(null)
@@ -159,11 +165,13 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
             result.error(SafCode.OTHER, "The folder chooser is not available right now.", null)
             return
         }
-        if (pending != null) {
-            result.error(SafCode.OTHER, "A folder chooser is already open.", null)
-            return
+        synchronized(pickLock) {
+            if (pending != null) {
+                result.error(SafCode.OTHER, "A folder chooser is already open.", null)
+                return
+            }
+            pending = result
         }
-        pending = result
         val intent = SafPicker.intent(initial)
         main.post {
             try {
@@ -192,9 +200,20 @@ class SafPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultLis
         worker.execute { finishPick(body) }
     }
 
+    /**
+     * The Dart side gave up waiting (its timeout). The pick is answered with
+     * null now, and a result that arrives later finds no pending call, so its
+     * grant is never taken (see [finishPick]). A pick whose result is already
+     * being processed is not affected: its caller still gets the URI.
+     */
+    private fun cancelPick() {
+        val r = synchronized(pickLock) { pending.also { pending = null } } ?: return
+        main.post { r.success(null) }
+    }
+
+    /** Runs [body] only while a pick is pending, so an abandoned pick never persists a grant. */
     private fun finishPick(body: () -> String?) {
-        val r = pending ?: return
-        pending = null
+        val r = synchronized(pickLock) { pending.also { pending = null } } ?: return
         try {
             val v = body()
             main.post { r.success(v) }

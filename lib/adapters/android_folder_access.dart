@@ -85,6 +85,8 @@ class AndroidFolderAccess implements FolderAccess {
     final List<Object?> rows =
         await _call<List<Object?>>('list', _args(root, folder)) ??
         const <Object?>[];
+    // The token may have fired while the native call was running.
+    cancel?.throwIfCancelled();
     final List<FolderEntry> out = <FolderEntry>[];
     for (final Object? row in rows) {
       final Map<Object?, Object?> m = row! as Map<Object?, Object?>;
@@ -111,10 +113,13 @@ class AndroidFolderAccess implements FolderAccess {
       cancel?.throwIfCancelled();
       final RelPath folder = pending.removeFirst();
       for (final FolderEntry e in await list(root, folder, cancel: cancel)) {
+        // The listener may cancel while it handles an entry (FA5.10).
+        cancel?.throwIfCancelled();
         yield e;
         if (e.type == EntryType.directory) pending.add(e.path);
       }
     }
+    cancel?.throwIfCancelled();
   }
 
   @override

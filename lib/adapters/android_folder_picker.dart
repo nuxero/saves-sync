@@ -24,11 +24,27 @@ class AndroidFolderPicker implements FolderPicker {
   @override
   Future<FolderRef?> pickFolder({FolderRef? initial}) async {
     try {
-      final String? uri = await _channel
-          .invokeMethod<String>('pickFolder', <String, Object?>{
-            'initial': initial?.locator,
-          })
-          .timeout(_timeout, onTimeout: () => null);
+      final Future<String?> pick = _channel.invokeMethod<String>(
+        'pickFolder',
+        <String, Object?>{'initial': initial?.locator},
+      );
+      // After the timeout, ask the native side to give up. It answers the
+      // pick with null, and a selection that arrives later is dropped without
+      // taking a grant. A selection that is already being saved still arrives
+      // here, so a granted folder is never lost.
+      final String? uri = await pick.timeout(
+        _timeout,
+        onTimeout: () async {
+          try {
+            await _channel.invokeMethod<void>('cancelPick');
+          } on PlatformException {
+            // The pick answers on its own.
+          } on MissingPluginException {
+            return null;
+          }
+          return pick;
+        },
+      );
       return uri == null ? null : FolderRef(uri);
     } on PlatformException catch (e) {
       throw mapSafError(e);

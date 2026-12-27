@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -154,6 +155,33 @@ void main() {
     });
 
     test(
+      'cancel while the source is silent: StorageCancelled, cleaned up',
+      () async {
+        // The source sends one chunk and then nothing; no chunk or end will
+        // come to trigger a check between chunks.
+        bool sourceCancelled = false;
+        final StreamController<List<int>> src = StreamController<List<int>>(
+          onCancel: () => sourceCancelled = true,
+        );
+        src.add([1, 2, 3]);
+        final CancelToken t = CancelToken();
+        final Future<void> up = remote.upload(
+          rp('a'),
+          src.stream,
+          length: 100,
+          cancel: t,
+          onProgress: (_) => Timer(const Duration(milliseconds: 20), t.cancel),
+        );
+        await expectLater(
+          up.timeout(const Duration(seconds: 5)),
+          throwsA(isA<StorageCancelled>()),
+        );
+        expect(sourceCancelled, isTrue);
+        expect(File(p.join(tmp.path, 'a')).existsSync(), isFalse);
+      },
+    );
+
+    test(
       'a failing source stream: its error comes through, no partial file',
       () async {
         Stream<List<int>> bad() async* {
@@ -302,6 +330,19 @@ void main() {
       expect(got, greaterThan(0));
       expect(got, lessThan(2 * 1024 * 1024));
     });
+  });
+
+  test('download: a cancel on the last chunk still cancels', () async {
+    final StorageFolderRemote r = StorageFolderRemote(
+      LocalFolderAccess(),
+      FolderRef(tmp.path),
+    );
+    await r.upload(rp('one'), Stream.value([9]), length: 1);
+    final CancelToken t = CancelToken();
+    await expectLater(
+      r.download(rp('one'), cancel: t, onProgress: (_) => t.cancel()).toList(),
+      throwsA(isA<StorageCancelled>()),
+    );
   });
 
   group('list and stat', () {

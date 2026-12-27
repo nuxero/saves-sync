@@ -57,6 +57,19 @@ void main() {
       expect(fake.log, ['list', 'list', 'list']);
     });
 
+    test('a cancel while the list call runs stops the list', () async {
+      await put('a', [1]);
+      final CancelToken t = CancelToken();
+      fake.injectError = (String m) {
+        if (m == 'list') t.cancel(); // fires while the native call runs
+        return null;
+      };
+      await expectLater(
+        fa.list(treeRef, RelPath.root, cancel: t),
+        throwsA(isA<StorageCancelled>()),
+      );
+    });
+
     test('a read pulls one chunk per request', () async {
       fake.chunkSize = 100;
       await put('f', List<int>.filled(450, 1));
