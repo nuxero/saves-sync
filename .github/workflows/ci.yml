@@ -30,6 +30,56 @@ jobs:
       - name: Unit and widget tests
         run: flutter test
 
+  # Password storage against a real Secret Service, and with none (spec
+  # secret-store, design 10.2). The `check` job runs the same files against the
+  # pure-Dart fake; these two jobs prove the fake matches a real keyring and
+  # that the file fallback works with no session bus.
+  secrets-linux-keyring:
+    name: Secrets with gnome-keyring
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gnome-keyring
+        run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus-x11
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: Real keyring tests
+        env:
+          REQUIRE_SECRET_SERVICE: "1"
+        run: |
+          dbus-run-session -- bash -c '
+            echo "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            flutter test test/adapters/secret_service_real_test.dart
+          '
+
+  secrets-linux-nokeyring:
+    name: Secrets without a keyring
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: No session bus at all
+        env:
+          REQUIRE_NO_SECRET_SERVICE: "1"
+        run: env -u DBUS_SESSION_BUS_ADDRESS flutter test test/adapters/secret_fallback_real_test.dart
+      - name: A session bus with no keyring on it
+        env:
+          REQUIRE_NO_SECRET_SERVICE: "1"
+        run: |
+          sudo apt-get update && sudo apt-get install -y dbus-x11
+          dbus-run-session -- flutter test test/adapters/secret_fallback_real_test.dart
+
   build-linux:
     name: Linux debug build
     needs: check

@@ -55,6 +55,7 @@ jobs:
           disable-animations: true
           script: |
             flutter test integration_test/folder_access_android_test.dart -d emulator-5554
+            flutter test integration_test/secret_store_android_test.dart -d emulator-5554
             cd android && ./gradlew :app:connectedDebugAndroidTest
       - name: Upload reports
         if: always()

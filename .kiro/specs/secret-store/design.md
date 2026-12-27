@@ -15,13 +15,14 @@ lib/
     linux_secret_store.dart              # NEW: selection and moves (section 6)
     secret_service_store.dart            # NEW: Secret Service over D-Bus (section 4)
     encrypted_file_secret_store.dart     # NEW: secrets.enc / secrets.key (section 5)
-    secret_index.dart                    # NEW: secrets.index, the list of IDs held by the keyring
+    secret_index.dart                    # NEW: secrets.index, IDs held by the keyring and pending deletes
+    secure_files.dart                    # NEW: mode-0600 atomic writes shared by the file store and the index
     serial_runner.dart                   # NEW: runs async jobs one at a time (section 7)
   ui/providers.dart                      # + secretStoreProvider
   main.dart                              # + createSecretStore, override
 android/app/src/main/kotlin/dev/hectorzelaya/save_sync/secrets/
   SecretsPlugin.kt                       # FlutterPlugin: channel, background thread, error codes
-  SecretVault.kt                         # file format and entry logic; no Flutter or Android types
+  SecretVault.kt                         # file format and entry logic; no Flutter types (uses org.json)
   KeystoreAead.kt                        # AeadCipher backed by AndroidKeyStore
 android/app/src/test/kotlin/.../secrets/SecretVaultTest.kt     # JVM tests, software AES
 android/app/src/androidTest/kotlin/.../secrets/KeystoreAeadTest.kt   # real Keystore
@@ -29,8 +30,11 @@ integration_test/secret_store_android_test.dart                # contract on the
 test/
   fakes/secret_store_contract.dart       # NEW: shared contract suite
   fakes/fake_secret_service.dart         # NEW: pure-Dart org.freedesktop.secrets on a private bus
+  fakes/fake_secrets_channel.dart        # NEW: in-memory Kotlin side of the secrets channel
+  fakes/prefixed_secret_store.dart       # NEW: per-test IDs on stores that keep data
   adapters/                              # unit tests for each class above
-  adapters/secret_service_real_test.dart # real keyring, CI only (section 8)
+  adapters/secret_service_real_test.dart # real keyring, CI only (section 10.2)
+  adapters/secret_fallback_real_test.dart # no keyring at all, CI job and local
 docs/secrets.md
 docs/manual-tests/secret-store.md
 ```
@@ -182,9 +186,9 @@ LinuxSecretStore
 
 ### 6.3 The index
 
-`secrets.index` is a JSON list of the IDs that have been written to the keyring and not deleted since. It exists for one reason: telling "no password" from "password in a keyring I cannot reach now" (SS6.5). It holds IDs, not secrets. If it is lost, the failure mode is a `null` read instead of a "keyring locked" error; the user enters the password again.
+`secrets.index` is JSON `{"v":1,"ids":[...],"pendingDelete":[...]}`. `ids` are the IDs that have been written to the keyring and not deleted since. It exists to tell "no password" from "password in a keyring I cannot reach now" (SS6.5). `pendingDelete` holds IDs deleted while the keyring could not be reached; the next usable check deletes their keyring items first (SS6.8). It holds IDs, not secrets. If it is lost, the failure mode is a `null` read instead of a "keyring locked" error; the user enters the password again.
 
-### 6.4 Transition table (SS6.10)
+### 6.4 Transition table (SS6.10). Row IDs W, R, D, M, P, S are not the decisions D1 to D5 in section 4
 
 State is the result of the check done at the start of the operation. "File" means `EncryptedFileSecretStore`, "SS" the Secret Service.
 
@@ -199,7 +203,8 @@ State is the result of the check done at the start of the operation. "File" mean
 | R4 | read | missing | no, ID in index | none | throw `SecretStoreUnavailable` |
 | R5 | read | locked or missing | no, ID not in index | none | null |
 | D1 | delete | available | any | file remove, index remove, SS delete | ok |
-| D2 | delete | locked or missing | any | file remove, index remove | ok, a keyring item may remain (SS6.8) |
+| D2 | delete | locked or missing | any | file remove, ID into `pendingDelete` | ok. The keyring item goes at the next usable check (SS6.8) |
+| P1 | any operation | available | ID in `pendingDelete` | delete the keyring item, clear the entry, before reads and moves | ok. A write for the ID clears the entry instead |
 | M1 | move (init, and before any operation) | available | file non-empty | per entry: SS write, read-back, index add, file remove | ok |
 | M2 | move | available | an entry fails | entry stays in file, retried next check | ok |
 | M3 | move | available | file now empty | delete `secrets.enc` and `secrets.key` | ok |
@@ -212,6 +217,7 @@ Why no copy from the keyring to the file: it would silently turn a keyring passw
 Edge cases the table implies, each with a test:
 - Password changed in Game Mode (W3), keyring returns: M1 replaces the older keyring item.
 - Keyring item exists, index lost, keyring `available`: R2 still finds it.
+- Deleted while the keyring was away, keyring returns: P1 removes the item before a read can see it.
 - Keyring removed after use: R4 for IDs in the index, null for the rest; W3 for new writes. The user re-enters passwords and they go to the file.
 - Two app instances: not supported. The app is single-instance by design; the temporary file name is fixed, so a second instance would collide visibly.
 
@@ -252,7 +258,7 @@ Calls: `read(id)`, `write(id, password)`, `delete(id)`. The plugin runs them on 
 
 `KeystoreAead`: key alias `save_sync_secrets_v1`, `KeyGenParameterSpec` with `PURPOSE_ENCRYPT | PURPOSE_DECRYPT`, `BLOCK_MODE_GCM`, `ENCRYPTION_PADDING_NONE`, key size 256, `setUserAuthenticationRequired(false)` (no lock-screen gate, because a sync may run unattended). It asks for StrongBox when the device has it and uses the normal Keystore on `StrongBoxUnavailableException`. The IV comes from the Keystore on encrypt (`setRandomizedEncryptionRequired(true)`).
 
-`SecretVault` file `noBackupFilesDir/secrets.json` (the name differs from the Linux file because the format does): `{"v":1,"entries":{"<id>":"<base64(iv || ciphertext || tag)>"}}`. Associated data is the UTF-8 ID (SS3.2). Written with `AtomicFile`. A new key is created when none exists. The error cases: key missing or `KeyPermanentlyInvalidatedException`, a failed tag, or a bad base64 value give `unreadable` for that ID only; other IDs stay readable. `write` for such an ID replaces the entry; if the key is missing it creates one (older entries then stay unreadable, and they are listed as `unreadable` on read).
+`SecretVault` (plain Kotlin and `org.json`, no Flutter types) file `noBackupFilesDir/secrets.json` (the name differs from the Linux file because the format does): `{"v":1,"entries":{"<id>":"<base64(iv || ciphertext || tag)>"}}`. Associated data is the UTF-8 ID (SS3.2). Written with `AtomicFile`. A new key is created when none exists. The error cases: key missing or `KeyPermanentlyInvalidatedException`, a failed tag, or a bad base64 value give `unreadable` for that ID only; other IDs stay readable. `write` for such an ID replaces the entry; if the key is missing it creates one (older entries then stay unreadable, and they are listed as `unreadable` on read).
 
 `minSdk` is 29 in this project, so AES-GCM in the Keystore (API 23) is always there.
 
@@ -319,7 +325,7 @@ One sentinel (`pw-SENTINEL-7f3a`) written through every store, with every failur
 1. **R9.1 wording.** Decided: D2 uses the Secret Service API without libsecret, and `docs/requirements.md` R9.1 now says "the D-Bus API that libsecret also uses".
 2. **Game Mode wait.** Decided: 5 seconds, one time per run (D3). Tune after trying it on a Steam Deck. No Game Mode detection.
 3. **`plain` session.** Decided: keep (D4).
-4. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository. If it proves flaky, make that one job non-blocking.
+4. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository. The authoring sandbox has no D-Bus daemon or keyring and could not install them, so the real-keyring test file (`secret_service_real_test.dart`) has not run against a real service, only the pure-Dart fake. If the job proves flaky, make that one job non-blocking.
 5. **KDE Wallet.** `ksecretd` implements the Secret Service API since KDE Frameworks 6.x, but a default collection may be missing on some setups. That shows up as `missing` (SS4.3) and the file fallback is used. The manual test covers it.
 6. **Android Keystore on odd devices.** Some devices have buggy Keystores. Errors map to `failure` or `unreadable`, and the user can re-enter the password. There is no software fallback on Android by design (R9.1).
 7. **Not included:** a passphrase for the file fallback (D5), `dh` sessions (D4), automatic cleanup of keyring orphans (SS6.8).

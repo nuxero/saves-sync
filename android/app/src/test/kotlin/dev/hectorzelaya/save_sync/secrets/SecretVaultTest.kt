@@ -56,7 +56,7 @@ class SecretVaultTest {
     private lateinit var vault: SecretVault
 
     @Before fun setUp() {
-        dir = createTempDir("vault")
+        dir = java.nio.file.Files.createTempDirectory("vault").toFile()
         file = File(dir, "secrets.json")
         cipher = SoftAead()
         vault = SecretVault(file, cipher)
