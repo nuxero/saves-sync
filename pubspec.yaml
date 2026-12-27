@@ -28,6 +28,7 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  cryptography: ^2.9.0
   dbus: ^0.8.1
   file_selector_linux: ^0.9.4+1
   file_selector_platform_interface: ^2.7.0

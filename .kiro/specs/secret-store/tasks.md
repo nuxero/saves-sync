@@ -14,7 +14,7 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
 
 - [ ] 3. Fake Secret Service and `SecretServiceStore`
   - `test/fakes/fake_secret_service.dart` (design 10.3). `lib/adapters/secret_service_store.dart` (design 7).
-  - Tests on the fake bus: contract; each state in SS4.4 (no bus, no owner, no collection, timeout, locked, available); prompt accepted, dismissed, never completed (15 s limit with a fake clock or a short injected limit); one prompt per run and `retryUnlock`; attributes and label hold no remote name; items without our schema untouched; session closed after success and after error; 2 second state cache and its reset on error.
+  - Tests on the fake bus: contract; each state in SS4.4 (no bus, no owner, no collection, timeout, locked, available); prompt accepted, dismissed, never completed (5 s limit with a fake clock or a short injected limit); one prompt per run and `retryUnlock`; attributes and label hold no remote name; items without our schema untouched; session closed after success and after error; 2 second state cache and its reset on error.
   - _Requirements: SS2, SS4, SS7.2_
 
 - [ ] 4. `LinuxSecretStore`

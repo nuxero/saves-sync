@@ -99,7 +99,7 @@ R9.1 says "Secret Service (libsecret)". libsecret is the C client library for th
 
 ### D3. Prompting for unlock: once, with a limit (SS4.5)
 
-A locked keyring is common (autologin without PAM unlock, SteamOS Game Mode). Asking the Secret Service to unlock shows a dialog on desktop and nothing in Game Mode, where the call would wait. Rules: no prompt in `initialize()` (start-up must not wait), the first operation that needs the keyring may prompt once and waits at most 15 seconds, then the state stays `locked` without further prompts until the UI calls `retryUnlock()`. The cost is one 15 second wait in Game Mode, the first time a password is needed in a run. Whether to shorten it is an open question (section 11).
+A locked keyring is common (autologin without PAM unlock, SteamOS Game Mode). Asking the Secret Service to unlock shows a dialog on desktop and nothing in Game Mode, where the call would wait. Rules: no prompt in `initialize()` (start-up must not wait), the first operation that needs the keyring may prompt once and waits at most 5 seconds (a constructor parameter, so it can change after a Steam Deck trial), then the state stays `locked` without further prompts until the UI calls `retryUnlock()`. The cost is one 5 second wait in Game Mode, the first time a password is needed in a run.
 
 ### D4. `plain` session (SS4.7)
 
@@ -224,7 +224,7 @@ Per operation:
 1. `OpenSession("plain", Variant(""))` returns the session path. Any D-Bus error here that means "no service" (no bus, service unknown after activation, timeout 3 s) gives `missing`.
 2. `ReadAlias("default")`. Path `/` gives `missing` (SS4.3: no collection is created).
 3. Read `Locked` on the collection. True gives `locked` unless unlock succeeds:
-   `Unlock([collection])` returns `(unlocked, prompt)`. A prompt path other than `/` is run only when `allowPrompt` is set and no prompt has been used in this run (D3): subscribe to `Prompt.Completed`, call `Prompt.Prompt("")`, wait up to 15 s, call `Prompt.Dismiss` on timeout. Then read `Locked` again.
+   `Unlock([collection])` returns `(unlocked, prompt)`. A prompt path other than `/` is run only when `allowPrompt` is set and no prompt has been used in this run (D3): subscribe to `Prompt.Completed`, call `Prompt.Prompt("")`, wait up to 5 s, call `Prompt.Dismiss` on timeout. Then read `Locked` again.
 4. The operation:
    - write: `Collection.CreateItem({Label, Attributes}, Secret(session, [], utf8(password), "text/plain"), replace: true)`
    - read: `Collection.SearchItems(attrs)`, then `Item.GetSecret(session)` on the first unlocked match
@@ -316,10 +316,10 @@ One sentinel (`pw-SENTINEL-7f3a`) written through every store, with every failur
 
 ## 11. Open questions and risks
 
-1. **R9.1 wording.** D2 uses the Secret Service API without libsecret. The owner should confirm that this meets "Secret Service (libsecret)".
-2. **Game Mode wait.** A locked keyring costs one 15 second wait on the first password use in a run (D3). A shorter limit, or detecting Game Mode, would remove it. Decide after trying it on a Steam Deck.
-3. **`plain` session.** D4. Revisit only if a reviewer insists.
-4. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository.
+1. **R9.1 wording.** Decided: D2 uses the Secret Service API without libsecret, and `docs/requirements.md` R9.1 now says "the D-Bus API that libsecret also uses".
+2. **Game Mode wait.** Decided: 5 seconds, one time per run (D3). Tune after trying it on a Steam Deck. No Game Mode detection.
+3. **`plain` session.** Decided: keep (D4).
+4. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository. If it proves flaky, make that one job non-blocking.
 5. **KDE Wallet.** `ksecretd` implements the Secret Service API since KDE Frameworks 6.x, but a default collection may be missing on some setups. That shows up as `missing` (SS4.3) and the file fallback is used. The manual test covers it.
 6. **Android Keystore on odd devices.** Some devices have buggy Keystores. Errors map to `failure` or `unreadable`, and the user can re-enter the password. There is no software fallback on Android by design (R9.1).
 7. **Not included:** a passphrase for the file fallback (D5), `dh` sessions (D4), automatic cleanup of keyring orphans (SS6.8).

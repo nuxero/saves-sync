@@ -169,7 +169,7 @@ Each requirement uses EARS wording: "WHEN <trigger>, THE app SHALL <response>".
 
 ### R9. Security and privacy
 
-9.1 THE app SHALL store WebDAV passwords in the platform's secure storage. On Android this is the Android Keystore. On Linux it is the Secret Service (libsecret).
+9.1 THE app SHALL store WebDAV passwords in the platform's secure storage. On Android this is the Android Keystore. On Linux it is the Secret Service (the D-Bus API that libsecret also uses).
 9.2 WHEN the Secret Service is not available on Linux, THE app SHALL store passwords in an encrypted file in its config folder, readable only by the user (mode 0600), and SHALL tell the user it is doing so.
 9.3 THE app SHALL never write passwords or authorization headers to logs, error messages or exported files.
 9.4 THE app SHALL request only the Android permissions it needs. It SHALL use folder access granted through the system picker, and SHALL NOT request "all files access".

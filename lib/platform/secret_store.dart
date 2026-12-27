@@ -1,8 +1,9 @@
 /// Secret storage contract for WebDAV passwords (R9.1, R9.2).
 ///
-/// Implemented in spec `webdav-remote`. Passwords are keyed by remote ID, so
-/// renaming a remote keeps its password. Deleting a remote must call
-/// [SecretStore.deletePassword].
+/// Implemented in spec `secret-store` (`lib/adapters/`). Passwords are keyed
+/// by remote ID, so renaming a remote keeps its password. Deleting a remote
+/// must call [SecretStore.deletePassword]. Failures other than "nothing
+/// stored" are thrown as `SecretStoreException` (see `secret_exception.dart`).
 library;
 
 enum SecretBackend {
@@ -18,8 +19,12 @@ enum SecretBackend {
 }
 
 abstract interface class SecretStore {
+  /// The backend the next write goes to. On Linux it can change between calls
+  /// (the keyring appears or goes away), so read it after the operation that
+  /// matters, not once at start-up.
   SecretBackend get backend;
 
+  /// Null means no password is stored for [remoteId].
   Future<String?> readPassword(String remoteId);
   Future<void> writePassword(String remoteId, String password);
 
