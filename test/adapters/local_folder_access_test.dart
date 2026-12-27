@@ -514,9 +514,16 @@ void main() {
 
     test('adapters never read a whole file into memory', () {
       final List<String> bad = <String>[];
+      // Password files are a few hundred bytes and never hold save data
+      // (spec secret-store). Everything else must stream.
+      const Set<String> smallPrivateFiles = <String>{
+        'encrypted_file_secret_store.dart',
+        'secret_index.dart',
+      };
       for (final File f in Directory(
         'lib/adapters',
       ).listSync().whereType<File>()) {
+        if (smallPrivateFiles.contains(p.basename(f.path))) continue;
         final String text = f.readAsStringSync();
         for (final String banned in <String>[
           'readAsBytes',
