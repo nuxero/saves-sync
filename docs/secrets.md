@@ -22,9 +22,13 @@ Before each operation the store checks the Secret Service:
 | `locked` | The collection is locked and the user did not unlock it. |
 | `missing` | No session bus, no service, no default collection, or no answer within 3 seconds. |
 
-A locked keyring is common (autologin, SteamOS Game Mode). The store asks the keyring to unlock **once per app run**, on the first operation that needs it, and waits at most 5 seconds for the user. In Game Mode no dialog appears, so that first operation takes 5 seconds longer. The app start never prompts. After a refusal or a timeout the state stays `locked` without further prompts; the UI can call `LinuxSecretStore.retryUnlock()`.
+A locked keyring is common (autologin, SteamOS Game Mode). Neither the start-up check nor the start-up move or pending deletes ever prompt. The store asks the keyring to unlock **once per app run**, on the first operation that needs it, and waits at most 5 seconds for the user. In Game Mode no dialog appears, so that first operation takes 5 seconds longer. The app start never prompts. After a refusal or a timeout the state stays `locked` without further prompts; the UI can call `LinuxSecretStore.retryUnlock()`.
 
 `SecretStore.backend` says where the **next write** goes. It changes when the keyring appears or goes away, so read it after the operation that matters.
+
+## Several app processes
+
+The Linux runner lets a user start more than one copy of the app. All changes to the secret files and to `secrets.index` happen under an exclusive lock on `secrets.lock`, so two copies cannot erase each other's passwords. A second copy waits for the first, which can take up to the 5 second unlock wait.
 
 ## Moving between backends
 
@@ -50,11 +54,11 @@ A locked keyring is common (autologin, SteamOS Game Mode). The store asks the ke
 
 The Secret Service is better in one way: its items are encrypted under the login password and cannot be read while the keyring is locked. It does not separate programs of the same user either.
 
-There is no passphrase option. It would need typing at every start on a handheld, and it would block unattended use. If `secrets.enc` cannot be read (missing or wrong key, damaged, newer format), reads throw `SecretUnreadable`. The next write moves the old file to `secrets.enc.unreadable` and starts a new one, so the user only has to enter the passwords again.
+There is no passphrase option. It would need typing at every start on a handheld, and it would block unattended use. If `secrets.enc` cannot be read (missing or wrong key, damaged, newer format), reads throw `SecretUnreadable`, even for a password the keyring holds, because the unreadable file may have held a newer one. The next write or delete moves the old file to `secrets.enc.unreadable` and starts a new one, so the user only has to enter the passwords again, and a restored key cannot bring a stale entry back.
 
 ## Files the config export must skip
 
-All of these are in the app data folder and must never be copied into an export or a bug report: `secrets.enc`, `secrets.key`, `secrets.index`, `secrets.enc.tmp`, `secrets.key.tmp`, `secrets.index.tmp`, `secrets.enc.unreadable`. On Android the data is in `secrets.json` in the no-backup folder, which is outside the app data folder.
+All of these are in the app data folder and must never be copied into an export or a bug report: `secrets.enc`, `secrets.key`, `secrets.index`, `secrets.lock`, `secrets.enc.unreadable`, and any `secrets.*.tmp` (temporary files of a write that was interrupted). On Android the data is in `secrets.json` in the no-backup folder, which is outside the app data folder.
 
 ## Packaging
 

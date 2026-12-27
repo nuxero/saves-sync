@@ -1,10 +1,11 @@
 package dev.hectorzelaya.save_sync.secrets
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
-import java.security.GeneralSecurityException
+import java.security.UnrecoverableKeyException
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
@@ -31,7 +32,11 @@ class KeystoreAead(private val alias: String = DEFAULT_ALIAS) : AeadCipher {
         if (blob.size < IV_BYTES + TAG_BYTES) throw UnreadableException()
         val key = try {
             existingKey()
-        } catch (e: GeneralSecurityException) {
+        } catch (e: UnrecoverableKeyException) {
+            // A key that cannot be recovered is lost for good, unless Android
+            // says the failure is transient (keystore2 busy or restarting). The
+            // entry is still there then, so the caller must be able to retry.
+            if (isTransient(e)) throw e
             throw UnreadableException(e)
         } ?: throw UnreadableException()
         try {
@@ -48,6 +53,13 @@ class KeystoreAead(private val alias: String = DEFAULT_ALIAS) : AeadCipher {
         } catch (e: javax.crypto.BadPaddingException) {
             throw UnreadableException(e)
         }
+    }
+
+    /** True when Android reports the keystore failure as one that can go away. */
+    private fun isTransient(e: Throwable): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val cause = e.cause
+        return cause is android.security.KeyStoreException && cause.isTransientFailure
     }
 
     /** Deletes the key. For tests, and for nothing else. */

@@ -56,9 +56,19 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
 
 - [x] 10. Documentation
   - `docs/secrets.md` (backends, selection and moves, fallback protection from design 5.4, Flatpak `--talk-name=org.freedesktop.secrets`, AppImage, files for the export to skip). `docs/manual-tests/secret-store.md` (KDE Wallet, GNOME Keyring, Game Mode, Flatpak, Android device). README: dependency and files. Update `SecretStore` and `FakeSecretStore` comments that say `webdav-remote` implements it.
-  - _Requirements: SS5.8, SS7.6, SS10_
+  - _Requirements: SS5.9, SS7.6, SS10_
 
 - [ ] 11. Final check on CI and hardware
   - Both Linux jobs and the instrumented job pass.
   - Run `docs/manual-tests/secret-store.md` at least on a desktop keyring, with the keyring stopped, and in Game Mode. Record the results in the pull request. Decide the open questions in design 11.
   - _Requirements: all_
+
+## Review follow-up (CodeRabbit, PR 13)
+
+- [x] 12. Fix the review findings
+  - Cross-process safety: `secrets.lock` (design 5.5), unique temporary files, key created and re-read under the lock, `deleteFilesIfEmpty`. File errors become `SecretStoreFailure`. An index that cannot be read is an error.
+  - Linux store: no prompt in the start-up move and pending deletes, `backend` follows a keyring that locks during them, an unreadable file is reported on reads and set aside by writes and deletes.
+  - Secret Service: one deadline for the state check, bounded close, a delete that returns a prompt is not done, `IsLocked` and service-gone errors map to `SecretStoreLocked` and `SecretStoreUnavailable`. Found while testing this: errors outside `org.freedesktop.DBus.Error` arrive as `DBusMethodResponseException`, not `DBusErrorException`, so the first version of the mapping never matched a real Secret Service error.
+  - Android: an empty or non-string entry is unreadable, a transient keystore failure is not reported as a lost key (API 33 and later), the Keystore test checks that decrypt creates no key.
+  - Docs: manual test reads before it writes, README no longer says passwords are never in the data folder, fake channel clears unreadable state on delete.
+  - Not changed, with reasons in design 11 item 4: pending deletes by collection, and a damaged index reading as empty.

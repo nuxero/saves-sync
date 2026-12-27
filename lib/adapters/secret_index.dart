@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../platform/secret_exception.dart';
 import 'secure_files.dart';
 
 const String indexFileName = 'secrets.index';
@@ -52,27 +53,45 @@ class SecretIndex {
 
   Future<({Set<String> ids, Set<String> pending})> _load() async {
     final File f = _files.file(indexFileName);
+    final String text;
     try {
       if (!f.existsSync()) return (ids: <String>{}, pending: <String>{});
       await _files.tighten(f);
+      text = await f.readAsString();
+    } on FileSystemException catch (e) {
+      // A file we cannot read is not an empty one: an empty answer could hide
+      // a pending delete and lose it at the next write.
+      throw SecretStoreFailure(cause: e.runtimeType);
+    }
+    try {
       final Map<String, Object?> json =
-          jsonDecode(await f.readAsString()) as Map<String, Object?>;
+          jsonDecode(text) as Map<String, Object?>;
       Set<String> list(String key) =>
           ((json[key] ?? <Object?>[]) as List<Object?>).cast<String>().toSet();
       return (ids: list('ids'), pending: list('pendingDelete'));
     } on Object {
+      // Damaged content (only possible by outside editing, writes are atomic):
+      // the documented fallback is an empty index (design 6.3).
       return (ids: <String>{}, pending: <String>{});
     }
   }
 
   Future<void> _update(
     bool Function(Set<String> ids, Set<String> pending) change,
+  ) => _files.locked(() => _updateLocked(change));
+
+  Future<void> _updateLocked(
+    bool Function(Set<String> ids, Set<String> pending) change,
   ) async {
     final ({Set<String> ids, Set<String> pending}) cur = await _load();
     if (!change(cur.ids, cur.pending)) return;
     if (cur.ids.isEmpty && cur.pending.isEmpty) {
       final File f = _files.file(indexFileName);
-      if (f.existsSync()) await f.delete();
+      try {
+        if (f.existsSync()) await f.delete();
+      } on FileSystemException catch (e) {
+        throw SecretStoreFailure(cause: e.runtimeType);
+      }
       return;
     }
     List<String> sorted(Set<String> s) => s.toList()..sort();

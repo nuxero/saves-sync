@@ -451,6 +451,124 @@ void main() {
     );
   });
 
+  group('review follow-ups', () {
+    test(
+      'a keyring that locks during the start-up move leaves the file backend',
+      () async {
+        await goMissing();
+        await make().writePassword('a', 'pa');
+        await fake.appear();
+        fake.createItemLocks =
+            true; // check says available, then the write is refused
+        final LinuxSecretStore s = make();
+        await s.initialize();
+        expect(s.backend, SecretBackend.encryptedFile);
+        expect(await fileIds(), {'a'}, reason: 'nothing was lost');
+        expect(fake.promptCalls, 0);
+      },
+    );
+
+    test(
+      'a delete that needs a prompt stays pending and the item goes later',
+      () async {
+        final LinuxSecretStore s = make();
+        await s.writePassword('r', 'kr');
+        fake.deleteWantsPrompt = true;
+        await s.deletePassword('r'); // does not throw
+        expect(await s.readPassword('r'), isNull);
+        expect(_inKeyring(fake, 'r'), isTrue);
+        fake.deleteWantsPrompt = false;
+        expect(await s.readPassword('r'), isNull);
+        expect(_inKeyring(fake, 'r'), isFalse);
+      },
+    );
+
+    test(
+      'an unreadable file is reported even when the keyring has a value',
+      () async {
+        await goMissing();
+        await make().writePassword('r', 'newer-in-file');
+        await fake.appear();
+        // An older password sits in the keyring.
+        await fake.addForeignItem(<String, String>{
+          'xdg:schema': secretSchema,
+          'remote-id': 'r',
+        }, 'older');
+        File(p.join(dir.path, 'secrets.key')).deleteSync();
+        await expectLater(
+          make().readPassword('r'),
+          throwsA(isA<SecretUnreadable>()),
+        );
+      },
+    );
+
+    test(
+      'a write sets an unreadable file aside, so its stale entry cannot return',
+      () async {
+        await goMissing();
+        await make().writePassword('r', 'old-in-file');
+        final List<int> key = File(p.join(dir.path, 'secrets.key'))
+            .readAsBytesSync();
+        File(p.join(dir.path, 'secrets.key')).deleteSync();
+        await fake.appear();
+        final LinuxSecretStore s = make();
+        await s.writePassword('r', 'new');
+        expect(File(p.join(dir.path, 'secrets.enc')).existsSync(), isFalse);
+        expect(
+          File(p.join(dir.path, 'secrets.enc.unreadable')).existsSync(),
+          isTrue,
+        );
+        // The old key comes back. The set-aside file is not read.
+        File(p.join(dir.path, 'secrets.key')).writeAsBytesSync(key);
+        expect(await make().readPassword('r'), 'new');
+      },
+    );
+
+    test('a delete sets an unreadable file aside too', () async {
+      await goMissing();
+      await make().writePassword('r', 'old-in-file');
+      File(p.join(dir.path, 'secrets.key')).deleteSync();
+      await fake.appear();
+      final LinuxSecretStore s = make();
+      await s.deletePassword('r');
+      expect(File(p.join(dir.path, 'secrets.enc')).existsSync(), isFalse);
+      expect(await s.readPassword('r'), isNull);
+    });
+
+    test(
+      'an index that cannot be read is an error, not an empty index',
+      () async {
+        await make().writePassword('r', 'kr');
+        final bool isRoot =
+            Process.runSync('id', <String>['-u']).stdout.toString().trim() ==
+            '0';
+        if (isRoot) {
+          markTestSkipped('running as root: file modes are ignored');
+          return;
+        }
+        Process.runSync('chmod', <String>[
+          '000',
+          p.join(dir.path, 'secrets.index'),
+        ]);
+        await goMissing();
+        await expectLater(
+          make().readPassword('r'),
+          throwsA(isA<SecretStoreFailure>()),
+        );
+        Process.runSync('chmod', <String>[
+          '600',
+          p.join(dir.path, 'secrets.index'),
+        ]);
+      },
+    );
+
+    test('a damaged index reads as empty (documented fallback)', () async {
+      await make().writePassword('r', 'kr');
+      File(p.join(dir.path, 'secrets.index')).writeAsStringSync('{ not json');
+      expect(await make().readPassword('r'), 'kr');
+    });
+  });
+
   group('edge cases', () {
     test(
       'a lost index with an available keyring still reads the item',

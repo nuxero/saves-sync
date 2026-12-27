@@ -117,7 +117,7 @@ The Secret Service can encrypt secrets between app and service (`dh-ietf1024-sha
 | Derived from `/etc/machine-id` or the user name | World-readable inputs. This is obfuscation that looks like encryption. Rejected. |
 | **32 random bytes in `secrets.key`, mode 0600, next to `secrets.enc`** | Honest and simple. Same protection level as an unencrypted SSH key. See 5.4 for what that does and does not cover. |
 
-Unreadable file (wrong or missing key, corrupt, unknown version): a read throws `SecretUnreadable`. A write moves `secrets.enc` to `secrets.enc.unreadable` (replacing an older one), logs `secrets.unreadable`, and starts a new file. The other entries in the old file cannot be read anyway, and the old file stays on disk in case the user restores the key.
+Unreadable file (wrong or missing key, corrupt, unknown version): a read throws `SecretUnreadable`, also on Linux when the keyring holds a value, because the file may have held a newer one. A write or a delete moves `secrets.enc` to `secrets.enc.unreadable` (replacing an older one), logs `secrets.unreadable`, and starts a new file. The other entries in the old file cannot be read anyway, and the old file stays on disk in case the user restores the key.
 
 ## 5. `EncryptedFileSecretStore`
 
@@ -127,7 +127,8 @@ Unreadable file (wrong or missing key, corrupt, unknown version): a read throws 
 |---|---|---|
 | `secrets.key` | 32 random bytes | 0600 |
 | `secrets.enc` | encrypted map ID to password | 0600 |
-| `secrets.enc.tmp` | the new file before rename | 0600 |
+| `secrets.enc.<pid>-<n>.tmp` (and the same for the key and the index) | the new file before rename, unique per write | 0600 |
+| `secrets.lock` | empty; holds the cross-process lock | 0600 |
 | `secrets.enc.unreadable` | an old file that could not be read | 0600 |
 | `secrets.index` | IDs held by the keyring (section 6.3) | 0600 |
 
@@ -165,6 +166,12 @@ Does not protect against:
 - A stolen device with an unencrypted disk. Use disk encryption for that.
 
 The Secret Service is better only in one way: the items are encrypted under the user's login password and are unreadable while the keyring is locked. It does not separate programs of the same user either.
+
+### 5.5 Several app processes
+
+`linux/runner/my_application.cc` creates the application with `G_APPLICATION_NON_UNIQUE`, so a user can start two copies. Each copy reads the files, changes a map in memory and writes it back, so two copies could erase each other's passwords, create two different keys, or delete each other's new file. `SecureFiles.locked` takes an exclusive `fcntl` lock on `secrets.lock` (`RandomAccessFile.lock(FileLock.blockingExclusive)`), and `EncryptedFileSecretStore`, `SecretIndex` and every `LinuxSecretStore` operation run inside it. It is reentrant inside one process (a zone value), because POSIX locks are per process and a nested lock would otherwise deadlock on its own file. The key is created, and re-read before every write, under the lock. A second copy waits, which can take as long as the first copy's unlock prompt (5 s). Temporary files have unique names, and any leftover `*.tmp` is removed under the lock.
+
+Because POSIX locks do not exclude two users in one process, the test starts real child processes (`test/tool/secret_writer.dart`). With the lock removed, that test fails.
 
 ## 6. `LinuxSecretStore`
 
@@ -219,7 +226,7 @@ Edge cases the table implies, each with a test:
 - Keyring item exists, index lost, keyring `available`: R2 still finds it.
 - Deleted while the keyring was away, keyring returns: P1 removes the item before a read can see it.
 - Keyring removed after use: R4 for IDs in the index, null for the rest; W3 for new writes. The user re-enters passwords and they go to the file.
-- Two app instances: not supported. The app is single-instance by design; the temporary file name is fixed, so a second instance would collide visibly.
+- Two app instances: the Linux runner uses `G_APPLICATION_NON_UNIQUE`, so they happen. Section 5.5 covers it.
 
 ## 7. `SecretServiceStore` (D-Bus)
 
@@ -325,7 +332,11 @@ One sentinel (`pw-SENTINEL-7f3a`) written through every store, with every failur
 1. **R9.1 wording.** Decided: D2 uses the Secret Service API without libsecret, and `docs/requirements.md` R9.1 now says "the D-Bus API that libsecret also uses".
 2. **Game Mode wait.** Decided: 5 seconds, one time per run (D3). Tune after trying it on a Steam Deck. No Game Mode detection.
 3. **`plain` session.** Decided: keep (D4).
-4. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository. The authoring sandbox has no D-Bus daemon or keyring and could not install them, so the real-keyring test file (`secret_service_real_test.dart`) has not run against a real service, only the pure-Dart fake. If the job proves flaky, make that one job non-blocking.
-5. **KDE Wallet.** `ksecretd` implements the Secret Service API since KDE Frameworks 6.x, but a default collection may be missing on some setups. That shows up as `missing` (SS4.3) and the file fallback is used. The manual test covers it.
-6. **Android Keystore on odd devices.** Some devices have buggy Keystores. Errors map to `failure` or `unreadable`, and the user can re-enter the password. There is no software fallback on Android by design (R9.1).
-7. **Not included:** a passphrase for the file fallback (D5), `dh` sessions (D4), automatic cleanup of keyring orphans (SS6.8).
+4. **Known limits that review raised and this design accepts.**
+   - A pending delete records the ID, not the collection. If a different collection becomes the default while the original is away, the original's item is not cleaned. Default collections rarely change; tracking the collection path would add a format change for it.
+   - A damaged `secrets.index` (only possible by outside editing, because writes are atomic) reads as empty, so pending deletes in it are lost. A file that exists but cannot be read is an error, not an empty index.
+   - The transient-versus-lost key check in `KeystoreAead` uses `KeyStoreException.isTransientFailure` (API 33 and later). It is untested on a device; older devices treat an unrecoverable key as lost.
+5. **CI recipe for `gnome-keyring`** (10.2) is untested in this repository. The authoring sandbox has no D-Bus daemon or keyring and could not install them, so the real-keyring test file (`secret_service_real_test.dart`) has not run against a real service, only the pure-Dart fake. If the job proves flaky, make that one job non-blocking.
+6. **KDE Wallet.** `ksecretd` implements the Secret Service API since KDE Frameworks 6.x, but a default collection may be missing on some setups. That shows up as `missing` (SS4.3) and the file fallback is used. The manual test covers it.
+7. **Android Keystore on odd devices.** Some devices have buggy Keystores. Errors map to `failure` or `unreadable`, and the user can re-enter the password. There is no software fallback on Android by design (R9.1).
+8. **Not included:** a passphrase for the file fallback (D5), `dh` sessions (D4), automatic cleanup of keyring orphans (SS6.8).

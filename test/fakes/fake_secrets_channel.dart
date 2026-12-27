@@ -40,6 +40,7 @@ class FakeSecretsChannel {
         return null;
       case 'delete':
         data.remove(id);
+        unreadable.remove(id);
         return null;
     }
     throw MissingPluginException();

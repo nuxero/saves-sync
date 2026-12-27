@@ -64,13 +64,25 @@ class EncryptedFileSecretStore implements SecretStore {
 
   File _file(String name) => File(p.join(dir.path, name));
 
+  /// One operation at a time in this process ([_runner]) and in all processes
+  /// ([SecureFiles.locked]). File errors become [SecretStoreFailure] (SS7.2).
+  Future<T> _serial<T>(Future<T> Function() job) => _runner.run(
+    () => files.locked(() async {
+      try {
+        return await job();
+      } on FileSystemException catch (e) {
+        throw SecretStoreFailure(cause: e.runtimeType);
+      }
+    }),
+  );
+
   @override
   Future<String?> readPassword(String remoteId) =>
-      _runner.run(() async => (await _load())[remoteId]);
+      _serial(() async => (await _load())[remoteId]);
 
   @override
   Future<void> writePassword(String remoteId, String password) =>
-      _runner.run(() async {
+      _serial(() async {
         Map<String, String> entries;
         try {
           entries = await _load();
@@ -82,13 +94,16 @@ class EncryptedFileSecretStore implements SecretStore {
         await _save(entries);
       });
 
+  /// An unreadable file cannot be cleaned, so it is set aside: its entries
+  /// could otherwise become readable again later (a restored key) and win over
+  /// a newer password in the keyring (SS5.6, SS6.4).
   @override
-  Future<void> deletePassword(String remoteId) => _runner.run(() async {
+  Future<void> deletePassword(String remoteId) => _serial(() async {
     final Map<String, String> entries;
     try {
       entries = await _load();
     } on SecretUnreadable {
-      // Nothing in an unreadable file can be reached, so nothing to delete.
+      await _moveAside();
       return;
     }
     if (entries.remove(remoteId) == null) return;
@@ -97,15 +112,21 @@ class EncryptedFileSecretStore implements SecretStore {
 
   /// The IDs held in the file. Throws [SecretUnreadable] like a read.
   Future<Set<String>> ids() =>
-      _runner.run(() async => (await _load()).keys.toSet());
+      _serial(() async => (await _load()).keys.toSet());
 
   /// True when `secrets.enc` or `secrets.key` exists.
   bool get hasFiles =>
       _file(encFileName).existsSync() || _file(keyFileName).existsSync();
 
   /// Removes `secrets.enc` and `secrets.key`. Used after the last entry moved
-  /// to the keyring.
-  Future<void> deleteFiles() => _runner.run(() async {
+  /// to the keyring. Does nothing when entries are present again (another
+  /// process wrote while this one was busy).
+  Future<void> deleteFilesIfEmpty() => _serial(() async {
+    try {
+      if ((await _load()).isNotEmpty) return;
+    } on SecretUnreadable {
+      return;
+    }
     for (final String name in <String>[encFileName, keyFileName]) {
       final File f = _file(name);
       if (f.existsSync()) await f.delete();

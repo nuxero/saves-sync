@@ -7,11 +7,13 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.security.KeyStore
 
 /** The real Android Keystore, which Robolectric cannot give us. */
 @RunWith(AndroidJUnit4::class)
@@ -22,14 +24,18 @@ class KeystoreAeadTest {
 
     @Before fun setUp() {
         aead = KeystoreAead(alias)
-        runCatching { aead.deleteKey() }
+        aead.deleteKey() // Deleting an absent key is fine. Other failures must fail the test.
+        assertFalse(hasKey())
         dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.resolve("vault-test").also {
             it.deleteRecursively(); it.mkdirs()
         }
     }
 
+    private fun hasKey(): Boolean =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(alias)
+
     @After fun tearDown() {
-        runCatching { aead.deleteKey() }
+        aead.deleteKey()
         dir.deleteRecursively()
     }
 
@@ -50,9 +56,12 @@ class KeystoreAeadTest {
     }
 
     @Test fun decryptWithoutAKeyIsUnreadableAndCreatesNone() {
+        assertFalse(hasKey())
         assertUnreadable { aead.decrypt(ByteArray(40), ByteArray(0)) }
-        // Still no key: a second try fails the same way instead of succeeding.
-        assertUnreadable { aead.decrypt(ByteArray(40), ByteArray(0)) }
+        // Decrypting must not create a key. Encrypting does.
+        assertFalse(hasKey())
+        aead.encrypt(ByteArray(1), ByteArray(0))
+        assertTrue(hasKey())
     }
 
     @Test fun deletingTheKeyMakesEntriesUnreadableAndAWriteRecovers() {

@@ -26,12 +26,17 @@ const String _ifSession = 'org.freedesktop.Secret.Session';
 const String _ifPrompt = 'org.freedesktop.Secret.Prompt';
 const String _rootPath = '/org/freedesktop/secrets';
 
+/// D-Bus errors that mean "no service to talk to".
+const Set<String> _serviceGone = <String>{
+  'org.freedesktop.DBus.Error.ServiceUnknown',
+  'org.freedesktop.DBus.Error.NameHasNoOwner',
+  'org.freedesktop.DBus.Error.Spawn.ChildExited',
+  'org.freedesktop.DBus.Error.NoReply',
+  'org.freedesktop.DBus.Error.Disconnected',
+};
+
 /// State of the Secret Service (SS4.4).
 enum SecretServiceState { available, locked, missing }
-
-class _NoService implements Exception {
-  const _NoService();
-}
 
 class _Locked implements Exception {
   const _Locked();
@@ -111,57 +116,72 @@ class SecretServiceStore implements SecretStore {
   // ---- SecretStore ----
 
   @override
-  Future<String?> readPassword(String remoteId) => _op((c, col, session) async {
-    final List<DBusObjectPath> hits = await _search(c, col, remoteId);
-    for (final DBusObjectPath item in hits) {
-      final DBusMethodSuccessResponse r = await _call(
-        c,
-        item,
-        _ifItem,
-        'GetSecret',
-        <DBusValue>[session],
-      );
-      final List<DBusValue> secret = r.returnValues[0].asStruct();
-      return utf8.decode(secret[2].asByteArray().toList());
-    }
-    return null;
-  });
-
-  @override
-  Future<void> writePassword(String remoteId, String password) =>
-      _op((c, col, session) async {
-        final DBusMethodSuccessResponse r = await _call(
-          c,
-          col,
-          _ifCollection,
-          'CreateItem',
-          <DBusValue>[
-            DBusDict.stringVariant(<String, DBusValue>{
-              '$_ifItem.Label': DBusString(secretItemLabel),
-              '$_ifItem.Attributes': _attributes(remoteId),
-            }),
-            DBusStruct(<DBusValue>[
-              session,
-              DBusArray.byte(<int>[]),
-              DBusArray.byte(utf8.encode(password)),
-              DBusString('text/plain'),
-            ]),
-            DBusBoolean(true),
-          ],
-        );
-        // A prompt here means the keyring locked again between two calls.
-        if (r.returnValues[1].asObjectPath().value != '/') {
-          throw const _Locked();
+  Future<String?> readPassword(String remoteId, {bool allowPrompt = true}) =>
+      _op(allowPrompt, (c, col, session) async {
+        final List<DBusObjectPath> hits = await _search(c, col, remoteId);
+        for (final DBusObjectPath item in hits) {
+          final DBusMethodSuccessResponse r = await _call(
+            c,
+            item,
+            _ifItem,
+            'GetSecret',
+            <DBusValue>[session],
+          );
+          final List<DBusValue> secret = r.returnValues[0].asStruct();
+          return utf8.decode(secret[2].asByteArray().toList());
         }
+        return null;
       });
 
   @override
-  Future<void> deletePassword(String remoteId) => _op((c, col, session) async {
-    final List<DBusObjectPath> hits = await _search(c, col, remoteId);
-    for (final DBusObjectPath item in hits) {
-      await _call(c, item, _ifItem, 'Delete', const <DBusValue>[]);
+  Future<void> writePassword(
+    String remoteId,
+    String password, {
+    bool allowPrompt = true,
+  }) => _op(allowPrompt, (c, col, session) async {
+    final DBusMethodSuccessResponse r = await _call(
+      c,
+      col,
+      _ifCollection,
+      'CreateItem',
+      <DBusValue>[
+        DBusDict.stringVariant(<String, DBusValue>{
+          '$_ifItem.Label': DBusString(secretItemLabel),
+          '$_ifItem.Attributes': _attributes(remoteId),
+        }),
+        DBusStruct(<DBusValue>[
+          session,
+          DBusArray.byte(<int>[]),
+          DBusArray.byte(utf8.encode(password)),
+          DBusString('text/plain'),
+        ]),
+        DBusBoolean(true),
+      ],
+    );
+    // A prompt here means the keyring locked again between two calls.
+    if (r.returnValues[1].asObjectPath().value != '/') {
+      throw const _Locked();
     }
   });
+
+  @override
+  Future<void> deletePassword(String remoteId, {bool allowPrompt = true}) =>
+      _op(allowPrompt, (c, col, session) async {
+        final List<DBusObjectPath> hits = await _search(c, col, remoteId);
+        for (final DBusObjectPath item in hits) {
+          final DBusMethodSuccessResponse r = await _call(
+            c,
+            item,
+            _ifItem,
+            'Delete',
+            const <DBusValue>[],
+          );
+          // A prompt means the item is still there (SS8): not a success.
+          if (r.returnValues[0].asObjectPath().value != '/') {
+            throw const _Locked();
+          }
+        }
+      });
 
   // ---- internals ----
 
@@ -191,8 +211,9 @@ class SecretServiceStore implements SecretStore {
     DBusObjectPath path,
     String interface,
     String name,
-    List<DBusValue> values,
-  ) => c
+    List<DBusValue> values, {
+    Duration? timeout,
+  }) => c
       .callMethod(
         destination: secretServiceName,
         path: path,
@@ -200,7 +221,7 @@ class SecretServiceStore implements SecretStore {
         name: name,
         values: values,
       )
-      .timeout(callTimeout);
+      .timeout(timeout ?? callTimeout);
 
   DBusClient? _tryConnect() {
     try {
@@ -212,15 +233,17 @@ class SecretServiceStore implements SecretStore {
 
   Future<void> _close(DBusClient c) async {
     try {
-      await c.close();
+      // A bus that stopped answering must not block the queue of operations.
+      await c.close().timeout(callTimeout);
     } catch (_) {
-      // Nothing left to clean up.
+      // Nothing left to clean up, or the bus did not confirm the close.
     }
   }
 
   /// Runs [body] with a probed collection and an open session. Maps the state
   /// to the exceptions of SS8 and everything else to [SecretStoreFailure].
   Future<T> _op<T>(
+    bool allowPrompt,
     Future<T> Function(DBusClient, DBusObjectPath, DBusObjectPath) body,
   ) => _runner.run(() async {
     final DBusClient? client = _tryConnect();
@@ -230,7 +253,7 @@ class SecretServiceStore implements SecretStore {
     }
     DBusObjectPath? session;
     try {
-      final _Probe probe = await _probe(client, allowPrompt: true);
+      final _Probe probe = await _probe(client, allowPrompt: allowPrompt);
       _remember(probe.state);
       switch (probe.state) {
         case SecretServiceState.missing:
@@ -247,7 +270,19 @@ class SecretServiceStore implements SecretStore {
     } on _Locked {
       _cached = SecretServiceState.locked;
       throw const SecretStoreLocked();
-    } on _NoService {
+    } on DBusMethodResponseException catch (e) {
+      // The keyring locked or went away between the probe and this call.
+      if (e.errorName == 'org.freedesktop.Secret.Error.IsLocked') {
+        _cached = SecretServiceState.locked;
+        throw const SecretStoreLocked();
+      }
+      if (_serviceGone.contains(e.errorName)) {
+        _cached = SecretServiceState.missing;
+        throw const SecretStoreUnavailable();
+      }
+      _cached = null;
+      throw SecretStoreFailure(cause: e.runtimeType);
+    } on DBusClosedException {
       _cached = SecretServiceState.missing;
       throw const SecretStoreUnavailable();
     } on TimeoutException {
@@ -288,7 +323,17 @@ class SecretServiceStore implements SecretStore {
   }
 
   /// Finds the default collection and its lock state, and unlocks when allowed.
+  /// The whole check, without the wait for the user, shares one [callTimeout]
+  /// deadline (SS4.4, SS4.6).
   Future<_Probe> _probe(DBusClient c, {required bool allowPrompt}) async {
+    final Stopwatch clock = Stopwatch()..start();
+    Duration left() {
+      final Duration r = callTimeout - clock.elapsed;
+      return r > const Duration(milliseconds: 1)
+          ? r
+          : const Duration(milliseconds: 1);
+    }
+
     final DBusObjectPath root = DBusObjectPath(_rootPath);
     final DBusObjectPath collection;
     try {
@@ -298,16 +343,12 @@ class SecretServiceStore implements SecretStore {
         _ifService,
         'ReadAlias',
         <DBusValue>[DBusString('default')],
+        timeout: left(),
       );
       collection = alias.returnValues[0].asObjectPath();
-    } on DBusServiceUnknownException {
-      return _Probe(SecretServiceState.missing);
-    } on DBusErrorException catch (e) {
+    } on DBusMethodResponseException catch (e) {
       // Activation failed or the name has no owner.
-      if (e.errorName == 'org.freedesktop.DBus.Error.NameHasNoOwner' ||
-          e.errorName == 'org.freedesktop.DBus.Error.ServiceUnknown' ||
-          e.errorName == 'org.freedesktop.DBus.Error.Spawn.ChildExited' ||
-          e.errorName == 'org.freedesktop.DBus.Error.NoReply') {
+      if (_serviceGone.contains(e.errorName)) {
         return _Probe(SecretServiceState.missing);
       }
       rethrow;
@@ -320,31 +361,40 @@ class SecretServiceStore implements SecretStore {
     }
     if (collection.value == '/') return _Probe(SecretServiceState.missing);
 
-    if (!await _isLocked(c, collection)) {
+    if (!await _isLocked(c, collection, left())) {
       return _Probe(SecretServiceState.available, collection);
     }
     if (allowPrompt && !_promptUsed) {
       _promptUsed = true;
-      await _unlock(c, collection);
-      if (!await _isLocked(c, collection)) {
+      await _unlock(c, collection, left());
+      clock.reset(); // The user's time does not count against the deadline.
+      if (!await _isLocked(c, collection, left())) {
         return _Probe(SecretServiceState.available, collection);
       }
     }
     return _Probe(SecretServiceState.locked, collection);
   }
 
-  Future<bool> _isLocked(DBusClient c, DBusObjectPath collection) async {
+  Future<bool> _isLocked(
+    DBusClient c,
+    DBusObjectPath collection,
+    Duration timeout,
+  ) async {
     final DBusValue v = await DBusRemoteObject(
       c,
       name: secretServiceName,
       path: collection,
-    ).getProperty(_ifCollection, 'Locked').timeout(callTimeout);
+    ).getProperty(_ifCollection, 'Locked').timeout(timeout);
     return v.asBoolean();
   }
 
   /// Asks the service to unlock. Waits at most [promptTimeout] for the user.
   /// Failure to unlock is not an error here: the caller reads `Locked` again.
-  Future<void> _unlock(DBusClient c, DBusObjectPath collection) async {
+  Future<void> _unlock(
+    DBusClient c,
+    DBusObjectPath collection,
+    Duration timeout,
+  ) async {
     final DBusMethodSuccessResponse r = await _call(
       c,
       DBusObjectPath(_rootPath),
@@ -353,6 +403,7 @@ class SecretServiceStore implements SecretStore {
       <DBusValue>[
         DBusArray.objectPath(<DBusObjectPath>[collection]),
       ],
+      timeout: timeout,
     );
     final DBusObjectPath prompt = r.returnValues[1].asObjectPath();
     if (prompt.value == '/') return;

@@ -49,4 +49,4 @@ Passwords: `docs/secrets.md` describes the three backends, how passwords move be
 
 Android folder access is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/saf/`. The debug build also contains a test documents provider (`src/debug`), which the release build does not.
 
-Config (`config.json`) and the operation log (`operations.log`, capped under 1 MB) are stored in the platform's app data folder, which survives app updates. Passwords are never stored there. See `docs/logging.md` for the rules on what must never be logged.
+Config (`config.json`) and the operation log (`operations.log`, capped under 1 MB) are stored in the platform's app data folder, which survives app updates. Passwords never enter `config.json` or `operations.log`. On Linux the same folder can hold the encrypted password fallback (`secrets.enc`, `secrets.key`), listed in `docs/secrets.md` with the other files an export must skip. See `docs/logging.md` for the rules on what must never be logged.

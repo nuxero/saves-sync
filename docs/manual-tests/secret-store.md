@@ -13,6 +13,14 @@ print(await s.readPassword('manual-1'));
 print(s.backend);
 ```
 
+For steps that restart the app, use a read-only version first, so that a lost entry cannot be hidden by a new write:
+
+```dart
+final SecretStore s = await createSecretStore(dir, InMemoryOperationLog());
+print(s.backend);
+print(await s.readPassword('manual-1')); // expect pw-one
+```
+
 Files to look at (Linux): `~/.local/share/dev.hectorzelaya.save_sync/` (or the Flatpak data folder): `secrets.enc`, `secrets.key`, `secrets.index`.
 
 ## A. GNOME Keyring (Linux desktop)
@@ -32,7 +40,7 @@ Files to look at (Linux): `~/.local/share/dev.hectorzelaya.save_sync/` (or the F
 1. Stop the keyring, or start the app from a shell with `DBUS_SESSION_BUS_ADDRESS=` empty. Run the snippet. Expect `encryptedFile`.
 2. `ls -l` the data folder. Expect `secrets.enc` and `secrets.key` with mode `-rw-------`.
 3. `grep -c pw-one secrets.enc` prints 0.
-4. Start the keyring again (log in normally), run the snippet's read. Expect the password to read back, `backend` to be `libsecret`, and `secrets.enc` and `secrets.key` to be gone (moved into the keyring).
+4. Start the keyring again (log in normally), run the read-only snippet. Expect the password to read back, `backend` to be `libsecret`, and `secrets.enc` and `secrets.key` to be gone (moved into the keyring).
 5. Stop the keyring and read `manual-1`. Expect `SecretStoreUnavailable`, not a null.
 
 ## D. Locked keyring
@@ -56,7 +64,7 @@ Files to look at (Linux): `~/.local/share/dev.hectorzelaya.save_sync/` (or the F
 ## G. Android device
 
 1. Install the debug build. Run the snippet. Expect `keystore` and the password read back.
-2. Force-stop and restart the app. Expect the password to read back.
+2. Force-stop and restart the app. Run the **read-only** snippet first. Expect `pw-one`.
 3. `adb shell run-as dev.hectorzelaya.save_sync cat no_backup/secrets.json`. Expect base64 values and no password.
 4. Back up and restore through `adb backup` or the Google backup test tool (`bmgr`). Expect `secrets.json` not to be in the backup.
 5. Change the screen lock, then read. Expect the password to still read (the key does not need the lock screen).

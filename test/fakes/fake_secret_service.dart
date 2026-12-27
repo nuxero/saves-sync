@@ -63,6 +63,13 @@ class FakeSecretService {
   /// When true, `CreateItem` returns a prompt (the keyring locked again).
   bool createItemWantsPrompt = false;
 
+  /// When true, `CreateItem` locks the collection and answers `IsLocked`
+  /// (the keyring locked between the check and the write).
+  bool createItemLocks = false;
+
+  /// When true, `Item.Delete` returns a prompt and keeps the item.
+  bool deleteWantsPrompt = false;
+
   /// When true, `CreateItem` reports success but stores a different secret,
   /// so a read-back check fails.
   bool corruptStoredSecret = false;
@@ -311,6 +318,11 @@ class _ItemObject extends DBusObject {
           _secretStruct(session, item),
         ]);
       case 'Delete':
+        if (f.deleteWantsPrompt) {
+          return DBusMethodSuccessResponse(<DBusValue>[
+            DBusObjectPath('/org/freedesktop/secrets/prompt/delete'),
+          ]);
+        }
         f.items.remove(path.value);
         return DBusMethodSuccessResponse(<DBusValue>[_noPrompt]);
     }
@@ -324,6 +336,7 @@ class _CollectionObject extends DBusObject {
 
   @override
   Future<DBusMethodResponse> getProperty(String interface, String name) async {
+    await f._delay();
     if (interface == _ifCollection && name == 'Locked') {
       return DBusGetPropertyResponse(DBusBoolean(f.locked));
     }
@@ -358,6 +371,10 @@ class _CollectionObject extends DBusObject {
           DBusArray.objectPath(hits),
         ]);
       case 'CreateItem':
+        if (f.createItemLocks) {
+          f.locked = true;
+          return _err('org.freedesktop.Secret.Error.IsLocked');
+        }
         if (f.failItemCallsWith != null) return _err(f.failItemCallsWith!);
         if (f.createItemWantsPrompt) {
           return DBusMethodSuccessResponse(<DBusValue>[

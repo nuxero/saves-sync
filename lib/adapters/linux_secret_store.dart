@@ -45,16 +45,22 @@ class LinuxSecretStore implements SecretStore {
 
   /// One state check without a prompt, and the move of file entries when the
   /// keyring is usable. Call before `runApp` (SS1.4). Never throws.
-  Future<void> initialize() => _runner.run(() async {
+  Future<void> initialize() => _serial(() async {
     try {
-      await _apply(await keyring.check(allowPrompt: false));
+      await _apply(await keyring.check(allowPrompt: false), allowPrompt: false);
     } on Object {
       // A failing check leaves the file backend in place.
     }
   });
 
+  /// One operation at a time in this process and, through the lock file, in
+  /// all processes: the Linux runner allows several app instances, and they
+  /// share the files and the index.
+  Future<T> _serial<T>(Future<T> Function() job) =>
+      _runner.run(() => file.files.locked(job));
+
   /// Allows one more unlock prompt, then checks again (SS6.9).
-  Future<void> retryUnlock() => _runner.run(() async {
+  Future<void> retryUnlock() => _serial(() async {
     await _apply(await keyring.retryUnlock());
   });
 
@@ -62,7 +68,7 @@ class LinuxSecretStore implements SecretStore {
 
   @override
   Future<void> writePassword(String remoteId, String password) =>
-      _runner.run(() async {
+      _serial(() async {
         final SecretServiceState state = await _enter();
         if (state == SecretServiceState.available) {
           try {
@@ -89,35 +95,33 @@ class LinuxSecretStore implements SecretStore {
       });
 
   @override
-  Future<String?> readPassword(String remoteId) => _runner.run(() async {
+  Future<String?> readPassword(String remoteId) => _serial(() async {
     final SecretServiceState state = await _enter();
-    bool fileUnreadable = false;
     try {
       final String? v = await file.readPassword(remoteId);
       if (v != null) return v;
     } on SecretUnreadable {
-      fileUnreadable = true;
+      // The file may hold a newer password than the keyring (SS6.4), and it
+      // cannot be read. Say so instead of returning a possibly stale one. The
+      // next write or delete for any ID sets the file aside, and reads work
+      // again.
+      rethrow;
     }
     if (state == SecretServiceState.available) {
       // A delete that could not reach the keyring and still has not.
-      if ((await _index.readPendingDeletes()).contains(remoteId)) {
-        return fileUnreadable ? throw const SecretUnreadable() : null;
-      }
-      final String? v = await keyring.readPassword(remoteId);
-      if (v == null && fileUnreadable) throw const SecretUnreadable();
-      return v;
+      if ((await _index.readPendingDeletes()).contains(remoteId)) return null;
+      return keyring.readPassword(remoteId);
     }
     if ((await _index.read()).contains(remoteId)) {
       throw state == SecretServiceState.locked
           ? const SecretStoreLocked()
           : const SecretStoreUnavailable();
     }
-    if (fileUnreadable) throw const SecretUnreadable();
     return null;
   });
 
   @override
-  Future<void> deletePassword(String remoteId) => _runner.run(() async {
+  Future<void> deletePassword(String remoteId) => _serial(() async {
     final SecretServiceState state = await _enter();
     bool keyringDone = false;
     if (state == SecretServiceState.available) {
@@ -147,13 +151,18 @@ class LinuxSecretStore implements SecretStore {
     return s;
   }
 
-  Future<void> _apply(SecretServiceState state) async {
+  Future<void> _apply(
+    SecretServiceState state, {
+    bool allowPrompt = true,
+  }) async {
     _setBackend(
       state == SecretServiceState.available
           ? SecretBackend.libsecret
           : SecretBackend.encryptedFile,
     );
-    if (state == SecretServiceState.available) await _move();
+    if (state == SecretServiceState.available) {
+      await _move(allowPrompt: allowPrompt);
+    }
   }
 
   void _setBackend(SecretBackend b) {
@@ -168,11 +177,17 @@ class LinuxSecretStore implements SecretStore {
   }
 
   /// Finishes deletes that could not reach the keyring (design 6.4, D3).
-  Future<void> _finishPendingDeletes() async {
+  Future<void> _finishPendingDeletes({required bool allowPrompt}) async {
     for (final String id in await _index.readPendingDeletes()) {
       try {
-        await keyring.deletePassword(id);
+        await keyring.deletePassword(id, allowPrompt: allowPrompt);
         await _index.remove(id);
+      } on SecretStoreLocked {
+        _setBackend(SecretBackend.encryptedFile);
+        return;
+      } on SecretStoreUnavailable {
+        _setBackend(SecretBackend.encryptedFile);
+        return;
       } on SecretStoreException {
         return; // Try again at the next check.
       }
@@ -180,8 +195,8 @@ class LinuxSecretStore implements SecretStore {
   }
 
   /// M1 to M3: moves file entries into the keyring, one by one.
-  Future<void> _move() async {
-    await _finishPendingDeletes();
+  Future<void> _move({required bool allowPrompt}) async {
+    await _finishPendingDeletes(allowPrompt: allowPrompt);
     if (!file.hasFiles) return;
     final Set<String> ids;
     try {
@@ -194,14 +209,18 @@ class LinuxSecretStore implements SecretStore {
       try {
         final String? pw = await file.readPassword(id);
         if (pw == null) continue;
-        await keyring.writePassword(id, pw);
-        if (await keyring.readPassword(id) != pw) continue;
+        await keyring.writePassword(id, pw, allowPrompt: allowPrompt);
+        if (await keyring.readPassword(id, allowPrompt: allowPrompt) != pw) {
+          continue;
+        }
         await _index.add(id);
         await file.deletePassword(id);
         moved++;
       } on SecretStoreLocked {
+        _setBackend(SecretBackend.encryptedFile);
         break;
       } on SecretStoreUnavailable {
+        _setBackend(SecretBackend.encryptedFile);
         break;
       } on SecretStoreException {
         continue; // M2: stays in the file, retried at the next check.
@@ -216,7 +235,7 @@ class LinuxSecretStore implements SecretStore {
       );
     }
     try {
-      if ((await file.ids()).isEmpty) await file.deleteFiles();
+      await file.deleteFilesIfEmpty();
     } on SecretStoreException {
       // Leave the files.
     }

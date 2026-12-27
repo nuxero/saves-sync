@@ -205,6 +205,74 @@ void main() {
     );
   });
 
+  group('review follow-ups', () {
+    test('operations with allowPrompt false never prompt', () async {
+      fake.locked = true;
+      fake.unlockBehavior = UnlockBehavior.promptAccept;
+      final SecretServiceStore s = make();
+      await expectLater(
+        s.writePassword('r', 'p', allowPrompt: false),
+        throwsA(isA<SecretStoreLocked>()),
+      );
+      await expectLater(
+        s.readPassword('r', allowPrompt: false),
+        throwsA(isA<SecretStoreLocked>()),
+      );
+      await expectLater(
+        s.deletePassword('r', allowPrompt: false),
+        throwsA(isA<SecretStoreLocked>()),
+      );
+      expect(fake.unlockCalls, 0);
+      expect(fake.promptCalls, 0);
+    });
+
+    test('a delete that returns a prompt is not a success', () async {
+      final SecretServiceStore s = make();
+      await s.writePassword('r', 'p');
+      fake.deleteWantsPrompt = true;
+      await expectLater(
+        s.deletePassword('r'),
+        throwsA(isA<SecretStoreLocked>()),
+      );
+      expect(fake.items, isNotEmpty, reason: 'the item is still there');
+      fake.deleteWantsPrompt = false;
+      await s.deletePassword('r');
+      expect(fake.items, isEmpty);
+    });
+
+    test('IsLocked in the middle of a write is SecretStoreLocked', () async {
+      final SecretServiceStore s = make();
+      fake.createItemLocks = true;
+      await expectLater(
+        s.writePassword('r', 'p'),
+        throwsA(isA<SecretStoreLocked>()),
+      );
+      expect(fake.sessionsClosed, fake.sessionsOpened);
+    });
+
+    test(
+      'a service that vanishes mid-call is SecretStoreUnavailable',
+      () async {
+        final SecretServiceStore s = make();
+        fake.failItemCallsWith = 'org.freedesktop.DBus.Error.ServiceUnknown';
+        await expectLater(
+          s.writePassword('r', 'p'),
+          throwsA(isA<SecretStoreUnavailable>()),
+        );
+      },
+    );
+
+    test('the state check has one deadline, not one per call', () async {
+      // Two calls (ReadAlias, Locked) of about 90 ms each fit in 150 ms apiece
+      // but not in 150 ms together.
+      fake.replyDelay = const Duration(milliseconds: 90);
+      final SecretServiceStore s = make(
+        callTimeout: const Duration(milliseconds: 150),
+      );
+      expect(await s.check(), SecretServiceState.missing);
+    });
+  });
+
   group('items (SS4.2, SS4.3)', () {
     test(
       'label and attributes hold nothing but the schema and the ID',

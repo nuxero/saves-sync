@@ -34,8 +34,9 @@ class SecretVault(private val file: File, private val cipher: AeadCipher) {
     /** Null when nothing is stored for [id]. Throws [UnreadableException]. */
     fun read(id: String): String? {
         val entries = load() ?: return null
-        val b64 = entries.optString(id, "")
-        if (b64.isEmpty()) return null
+        if (!entries.has(id)) return null
+        // An entry that exists but is empty or not a string is damaged, not absent.
+        val b64 = entries.opt(id) as? String ?: throw UnreadableException()
         val blob = try {
             Base64.getDecoder().decode(b64)
         } catch (e: IllegalArgumentException) {

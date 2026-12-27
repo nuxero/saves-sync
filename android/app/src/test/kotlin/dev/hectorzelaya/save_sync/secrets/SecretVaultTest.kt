@@ -145,6 +145,17 @@ class SecretVaultTest {
         assertEquals("again", vault.read("a"))
     }
 
+    @Test fun anEmptyOrNonStringEntryIsUnreadableNotMissing() {
+        vault.write("a", "pa")
+        for (bad in listOf("", 5, true)) {
+            val root = JSONObject(file.readText())
+            root.getJSONObject("entries").put("a", bad)
+            file.writeText(root.toString())
+            assertUnreadable { vault.read("a") }
+        }
+        assertNull(vault.read("other"))
+    }
+
     @Test fun badBase64IsUnreadable() {
         vault.write("a", "pa")
         val root = JSONObject(file.readText())
