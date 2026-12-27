@@ -111,8 +111,7 @@ class FakeTree {
     final RelPath? parent = p.parent;
     _need(p);
     if (parent == null) {
-      _root.children.clear();
-      return;
+      throw const StorageOtherError('Cannot delete the folder itself.');
     }
     _need(parent).children.remove(p.name);
   }

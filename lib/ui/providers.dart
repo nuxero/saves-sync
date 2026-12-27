@@ -5,6 +5,8 @@ import '../domain/models/app_config.dart';
 import '../domain/models/device_settings.dart';
 import '../domain/operation_log.dart';
 import '../domain/rules/device_name.dart';
+import '../platform/folder_access.dart';
+import '../platform/folder_picker.dart';
 
 /// Overridden in `main.dart` and in tests.
 final Provider<ConfigRepository> configRepositoryProvider =
@@ -15,6 +17,16 @@ final Provider<ConfigRepository> configRepositoryProvider =
 /// Overridden in `main.dart` and in tests.
 final Provider<OperationLog> operationLogProvider = Provider<OperationLog>(
   (Ref ref) => throw UnimplementedError('operationLogProvider'),
+);
+
+/// Overridden in `main.dart` (from `createFolderServices`) and in tests.
+final Provider<FolderAccess> folderAccessProvider = Provider<FolderAccess>(
+  (Ref ref) => throw UnimplementedError('folderAccessProvider'),
+);
+
+/// Overridden in `main.dart` and in tests.
+final Provider<FolderPicker> folderPickerProvider = Provider<FolderPicker>(
+  (Ref ref) => throw UnimplementedError('folderPickerProvider'),
 );
 
 final AsyncNotifierProvider<AppConfigNotifier, AppConfig> appConfigProvider =

@@ -25,9 +25,26 @@ final class StorageAlreadyExists extends StorageException {
   const StorageAlreadyExists(super.message, {super.cause});
 }
 
-/// The app lost permission to the folder. The user must pick it again (R3.7).
+/// Why access to a folder is gone.
+enum AccessLostReason {
+  /// The grant is gone or was never given. The user must pick the folder again.
+  permission,
+
+  /// The folder or its drive is missing. Connecting the drive may be enough.
+  unavailable,
+
+  /// The app cannot tell.
+  unknown,
+}
+
+/// The app lost access to the folder. The user must pick it again (R3.7).
 final class StorageAccessLost extends StorageException {
-  const StorageAccessLost(super.message, {super.cause});
+  final AccessLostReason reason;
+  const StorageAccessLost(
+    super.message, {
+    this.reason = AccessLostReason.unknown,
+    super.cause,
+  });
 }
 
 /// The server rejected the credentials (HTTP 401 or 403).
