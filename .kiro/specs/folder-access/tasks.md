@@ -58,6 +58,6 @@ Order matters: each task builds on the previous ones and leaves `flutter analyze
   - _Requirements: FA13.3, FA13.4_
 
 - [ ] 11. Final check on CI and hardware
-  - Open the pull request. Confirm `ci.yml` and `android-instrumented.yml` pass (API 29 and 34). 
+  - Done: `ci.yml` and `android-instrumented.yml` pass on API 29 and 34 (fourth emulator run).
   - Run `docs/manual-tests/folder-access.md` sections A, C and D at least once and record the results in the pull request. Decide D4 and the volume-root question from the results.
   - _Requirements: all_
