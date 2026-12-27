@@ -18,6 +18,11 @@ import android.os.ParcelFileDescriptor
 class RobolectricDocumentsProvider : ContentProvider() {
     private val inner = TestDocumentsProvider()
 
+    companion object {
+        /** A document query for an item with this name returns a null cursor. */
+        @Volatile var nullDocumentQueryFor: String? = null
+    }
+
     override fun onCreate(): Boolean = true
 
     override fun attachInfo(context: Context, info: ProviderInfo) {
@@ -28,11 +33,20 @@ class RobolectricDocumentsProvider : ContentProvider() {
     override fun query(
         uri: Uri, projection: Array<out String>?, selection: String?,
         selectionArgs: Array<out String>?, sortOrder: String?,
-    ): Cursor? = inner.query(uri, projection, Bundle.EMPTY, null)
+    ): Cursor? = query(uri, projection, Bundle.EMPTY, null)
 
     override fun query(
         uri: Uri, projection: Array<out String>?, queryArgs: Bundle?, cancellationSignal: CancellationSignal?,
-    ): Cursor? = inner.query(uri, projection, queryArgs, cancellationSignal)
+    ): Cursor? {
+        // A provider that crashed or answered nothing: the resolver returns null.
+        val name = nullDocumentQueryFor
+        if (name != null && uri.pathSegments.size == 4 && uri.pathSegments[2] == "document" &&
+            uri.pathSegments[3].substringAfterLast('/') == name
+        ) {
+            return null
+        }
+        return inner.query(uri, projection, queryArgs, cancellationSignal)
+    }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = inner.call(method, arg, extras)
 

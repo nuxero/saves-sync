@@ -55,6 +55,9 @@ class TestDocumentsProvider : DocumentsProvider() {
         /** Free bytes reported for every tree, or null for "not reported". */
         @Volatile var availableBytes: Long? = 123_456_789L
 
+        /** Opening a document for writing fails (FileNotFoundException), after any create. */
+        @Volatile var refuseWrites = false
+
         fun reset() {
             autoRenameOnConflict = false
             suffixAllNewNames = false
@@ -65,6 +68,7 @@ class TestDocumentsProvider : DocumentsProvider() {
             availableBytes = 123_456_789L
             missingAsIllegalArgument = true
             rootsDenied = false
+            refuseWrites = false
         }
     }
 
@@ -150,6 +154,7 @@ class TestDocumentsProvider : DocumentsProvider() {
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         val f = fileFor(documentId)
         if (!f.exists() && mode.contains('r') && !mode.contains('w')) throw FileNotFoundException(documentId)
+        if (Behavior.refuseWrites && mode.contains('w')) throw FileNotFoundException("Refused: $documentId")
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode(mode))
     }
 

@@ -49,6 +49,20 @@ object SafErrors {
     }
 
     /**
+     * True when a failed `FileDescriptor.sync()` only means that the descriptor
+     * does not support syncing (EINVAL, for example a pipe from the provider).
+     * Android puts the `ErrnoException` of `fsync` as the cause.
+     */
+    fun isUnsyncable(t: Throwable): Boolean {
+        var c: Throwable? = t
+        while (c != null) {
+            if (c is ErrnoException) return c.errno == OsConstants.EINVAL
+            c = c.cause
+        }
+        return false
+    }
+
+    /**
      * Turns [t] into a [SafException]. [rootProblem] checks the root folder and
      * returns a lost-access code, or null when the root is fine. It runs only
      * for errors that could mean either "this item is missing" or "the root is

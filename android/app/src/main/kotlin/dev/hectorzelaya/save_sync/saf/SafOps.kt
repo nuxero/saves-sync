@@ -10,6 +10,7 @@ import java.io.Closeable
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SyncFailedException
 
 /** One file or folder of a tree. */
 data class SafEntry(
@@ -102,7 +103,11 @@ class SafOps(private val resolver: ContentResolver) {
         )
     }
 
-    /** The document, or null when the provider says it does not exist. */
+    /**
+     * The document, or null when the provider says it does not exist. A null
+     * cursor is a provider failure (the provider crashed or returned nothing),
+     * not an answer, so it throws.
+     */
     private fun queryDoc(tree: Tree, docId: String): SafEntry? {
         val cursor = try {
             resolver.query(docUri(tree, docId), DOC_COLUMNS, null, null, null)
@@ -114,8 +119,8 @@ class SafOps(private val resolver: ContentResolver) {
             // FileNotFoundException.
             if (causedByNotFound(e)) return null
             throw e
-        }
-        cursor?.use { c -> if (c.moveToFirst()) return toEntry(c) }
+        } ?: throw IllegalStateException("The provider did not answer.")
+        cursor.use { c -> if (c.moveToFirst()) return toEntry(c) }
         return null
     }
 
@@ -143,6 +148,12 @@ class SafOps(private val resolver: ContentResolver) {
      * cost does not grow with the folder size. The answer is checked against the
      * name; when it does not fit, the folder is listed instead. Other providers
      * are always listed.
+     *
+     * The external storage provider sits on a file system that ignores case, so
+     * a name that differs only in case is the same entry there. Other providers
+     * may be case-sensitive, and a case-insensitive match there would let
+     * delete or overwrite act on a different entry, so only the exact name
+     * counts (design 5.4). Use [taken] to ask whether a new name would collide.
      */
     private fun child(tree: Tree, parentId: String, name: String): SafEntry? {
         if (tree.isExternalStorage) {
@@ -155,18 +166,40 @@ class SafOps(private val resolver: ContentResolver) {
                 null // the ID guess did not work; list the folder instead
             }
             if (e != null && e.name.equals(name, ignoreCase = true)) return e
+            val all = children(tree, parentId)
+            return all.firstOrNull { it.name == name }
+                ?: all.filter { it.name.equals(name, ignoreCase = true) }.singleOrNull()
         }
-        val all = children(tree, parentId)
-        return all.firstOrNull { it.name == name }
-            ?: all.filter { it.name.equals(name, ignoreCase = true) }.singleOrNull()
+        return children(tree, parentId).firstOrNull { it.name == name }
     }
 
-    /** The entry at [segs], or null when a part is missing or is not a folder. */
+    /**
+     * True when creating [name] in [parentId] could collide with an existing
+     * entry: one with the same name in any case. Providers may silently rename
+     * a new document whose name is taken in another case (`name (1)`), so the
+     * check is case-insensitive on every provider. It never selects an entry to
+     * act on.
+     */
+    private fun taken(tree: Tree, parentId: String, name: String): Boolean {
+        if (child(tree, parentId, name) != null) return true
+        if (tree.isExternalStorage) return false
+        return children(tree, parentId).any { it.name.equals(name, ignoreCase = true) }
+    }
+
+    /**
+     * The entry at [segs], or null when a part is missing or is not a folder.
+     * A missing part is checked against the root again: the root can disappear
+     * between the first query and the lookup of a child, and that is lost
+     * access, not a missing item.
+     */
     private fun resolve(tree: Tree, segs: List<String>): SafEntry? {
         var cur = requireRoot(tree)
         for (name in segs) {
             if (!cur.isDir) return null
-            cur = child(tree, cur.docId, name) ?: return null
+            cur = child(tree, cur.docId, name) ?: run {
+                requireRoot(tree)
+                return null
+            }
         }
         return cur
     }
@@ -201,7 +234,7 @@ class SafOps(private val resolver: ContentResolver) {
         guard(tree, "create the folder") {
             val parent = needFolder(tree, segs.dropLast(1))
             val name = segs.last()
-            if (child(tree, parent.docId, name) != null) {
+            if (taken(tree, parent.docId, name)) {
                 throw SafException(SafCode.ALREADY_EXISTS, "\"${segs.joinToString("/")}\" already exists.")
             }
             createDoc(tree, parent, Document.MIME_TYPE_DIR, name)
@@ -220,7 +253,7 @@ class SafOps(private val resolver: ContentResolver) {
             if (to.size > from.size && to.subList(0, from.size) == from) {
                 throw SafException(SafCode.OTHER, "Cannot move \"${from.joinToString("/")}\" into itself.")
             }
-            if (child(tree, dstParent.docId, to.last()) != null) {
+            if (taken(tree, dstParent.docId, to.last())) {
                 throw SafException(SafCode.ALREADY_EXISTS, "\"${to.joinToString("/")}\" already exists.")
             }
             val srcUri = docUri(tree, src.docId)
@@ -308,8 +341,17 @@ class SafOps(private val resolver: ContentResolver) {
         val uri = DocumentsContract.createDocument(resolver, docUri(tree, parent.docId), mime, name)
             ?: throw SafException(SafCode.OTHER, "Could not create \"$name\".")
         // Providers may add a number when the name is taken (case-insensitive
-        // volumes, races). Never leave such an item behind.
-        val made = queryDoc(tree, DocumentsContract.getDocumentId(uri))
+        // volumes, races). Never leave such an item behind. When the check
+        // itself fails, the name cannot be confirmed, so the item goes too.
+        val made = try {
+            queryDoc(tree, DocumentsContract.getDocumentId(uri))
+        } catch (e: Throwable) {
+            try {
+                DocumentsContract.deleteDocument(resolver, uri)
+            } catch (_: Exception) {
+            }
+            throw e
+        }
         if (made != null && made.name != name) {
             try {
                 DocumentsContract.deleteDocument(resolver, uri)
@@ -357,8 +399,11 @@ class SafOps(private val resolver: ContentResolver) {
             output.flush()
             try {
                 (output as? FileOutputStream)?.fd?.sync()
-            } catch (_: Exception) {
-                // Some providers hand out a descriptor that cannot be synced.
+            } catch (e: SyncFailedException) {
+                // Some providers hand out a descriptor that cannot be synced (a
+                // pipe: EINVAL). Any other sync failure means the data may not
+                // be on the drive, and the caller must not count it as written.
+                if (!SafErrors.isUnsyncable(e)) throw e
             }
             output.close()
         }
@@ -389,15 +434,33 @@ class SafOps(private val resolver: ContentResolver) {
             val parent = needFolder(tree, segs.dropLast(1))
             val name = segs.last()
             val existing = child(tree, parent.docId, name)
+            val path = segs.joinToString("/")
             val uri: Uri = when {
+                existing == null && taken(tree, parent.docId, name) ->
+                    // Only another case of the name exists. Creating would collide,
+                    // and overwriting would replace a different entry.
+                    throw SafException(SafCode.ALREADY_EXISTS, "\"$path\" already exists.")
                 existing == null -> createDoc(tree, parent, MIME_FILE, name)
-                existing.isDir -> throw SafException(SafCode.OTHER, "\"${segs.joinToString("/")}\" is a folder.")
-                !overwrite -> throw SafException(SafCode.ALREADY_EXISTS, "\"${segs.joinToString("/")}\" already exists.")
+                existing.isDir -> throw SafException(SafCode.OTHER, "\"$path\" is a folder.")
+                !overwrite -> throw SafException(SafCode.ALREADY_EXISTS, "\"$path\" already exists.")
                 else -> docUri(tree, existing.docId)
             }
-            // "wt" truncates. "w" alone does not on every provider.
-            val out = resolver.openOutputStream(uri, "wt")
-                ?: throw SafException(SafCode.OTHER, "Could not open the file for writing.")
+            val created = existing == null
+            val out = try {
+                // "wt" truncates. "w" alone does not on every provider.
+                resolver.openOutputStream(uri, "wt")
+                    ?: throw SafException(SafCode.OTHER, "Could not open the file for writing.")
+            } catch (e: Throwable) {
+                // Do not leave behind an empty document that this call created.
+                // An existing document (overwrite) is left as it is.
+                if (created) {
+                    try {
+                        DocumentsContract.deleteDocument(resolver, uri)
+                    } catch (_: Exception) {
+                    }
+                }
+                throw e
+            }
             WriteHandle(this, tree, out)
         }
     }

@@ -37,6 +37,7 @@ class SafOpsTest {
     @Before
     fun setUp() {
         TestDocumentsProvider.Behavior.reset()
+        RobolectricDocumentsProvider.nullDocumentQueryFor = null
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val info = ProviderInfo().apply {
             authority = TestDocumentsProvider.AUTHORITY
@@ -53,7 +54,10 @@ class SafOpsTest {
     }
 
     @After
-    fun tearDown() = TestDocumentsProvider.Behavior.reset()
+    fun tearDown() {
+        TestDocumentsProvider.Behavior.reset()
+        RobolectricDocumentsProvider.nullDocumentQueryFor = null
+    }
 
     private fun p(s: String) = if (s.isEmpty()) emptyList() else s.split('/')
 
@@ -407,5 +411,76 @@ class SafOpsTest {
         for (i in 0 until 300) write("f$i", byteArrayOf((i % 256).toByte()))
         assertEquals(300, ops.list(root, emptyList()).size)
         assertArrayEquals(byteArrayOf(((299) % 256).toByte()), read("f299"))
+    }
+
+    // ---- review fixes: case, failed opens, null cursors, sync, grants ---------------
+
+    @Test fun anotherCaseIsNotTheSameEntryOnACaseSensitiveProvider() {
+        // The test provider is not external storage and keeps case apart.
+        write("Slot1", byteArrayOf(1, 2, 3))
+        assertNull(ops.stat(root, p("slot1")))
+        assertEquals(SafCode.NOT_FOUND, code { ops.delete(root, p("slot1")) })
+        assertEquals(SafCode.NOT_FOUND, code { ops.openRead(root, p("slot1")) })
+        assertEquals(SafCode.NOT_FOUND, code { ops.rename(root, p("slot1"), p("x")) })
+        // Overwrite must not truncate "Slot1"; creating would collide with it.
+        assertEquals(SafCode.ALREADY_EXISTS, code { ops.openWrite(root, p("slot1"), true) })
+        assertEquals(SafCode.ALREADY_EXISTS, code { ops.createFolder(root, p("SLOT1")) })
+        assertArrayEquals(byteArrayOf(1, 2, 3), read("Slot1"))
+        assertEquals(listOf("Slot1"), ops.list(root, emptyList()).map { it.name })
+    }
+
+    @Test fun aFailedOpenRemovesTheNewFileButKeepsAnExistingOne() {
+        write("old", byteArrayOf(7))
+        TestDocumentsProvider.Behavior.refuseWrites = true
+        // The code is whatever the provider's error maps to; the point is what is left.
+        code { ops.openWrite(root, p("new"), false) }
+        code { ops.openWrite(root, p("old"), true) }
+        TestDocumentsProvider.Behavior.refuseWrites = false
+        assertNull(ops.stat(root, p("new")))
+        assertArrayEquals(byteArrayOf(7), read("old"))
+    }
+
+    @Test fun aNullCursorIsAFailureNotAMissingDocument() {
+        // createDocument succeeds, but the check of the new item gets no answer:
+        // that is not "the item is missing", and the unconfirmed item goes.
+        RobolectricDocumentsProvider.nullDocumentQueryFor = "d"
+        assertEquals(SafCode.OTHER, code { ops.createFolder(root, p("d")) })
+        RobolectricDocumentsProvider.nullDocumentQueryFor = null
+        assertNull(ops.stat(root, p("d")))
+    }
+
+    @Test fun aNullCursorForTheRootIsUnavailable() {
+        RobolectricDocumentsProvider.nullDocumentQueryFor = treeName
+        assertEquals(SafCode.LOST_UNAVAILABLE, ops.rootProblem(ops.tree(root)))
+        assertEquals(SafCode.LOST_UNAVAILABLE, code { ops.stat(root, p("a")) })
+    }
+
+    @Test fun onlyAnUnsyncableDescriptorSkipsTheSync() {
+        fun failed(errno: Int?) = java.io.SyncFailedException("sync failed").also {
+            if (errno != null) it.initCause(android.system.ErrnoException("fsync", errno))
+        }
+        assertTrue(SafErrors.isUnsyncable(failed(android.system.OsConstants.EINVAL)))
+        assertFalse(SafErrors.isUnsyncable(failed(android.system.OsConstants.EIO)))
+        assertFalse(SafErrors.isUnsyncable(failed(android.system.OsConstants.ENOSPC)))
+        assertFalse(SafErrors.isUnsyncable(failed(null)))
+    }
+
+    @Test fun aFailedRepeatPickKeepsTheGrantAFolderAlreadyUses() {
+        val uri = android.net.Uri.parse(root)
+        val rw = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        resolver.takePersistableUriPermission(uri, rw)
+        assertTrue(SafPicker.isHeld(resolver, uri))
+        TestDocumentsProvider.Behavior.unpluggedTree = treeName
+        assertEquals(SafCode.LOST_UNAVAILABLE, code { SafPicker.persist(resolver, ops, uri) })
+        assertTrue("the earlier grant must stay", SafPicker.isHeld(resolver, uri))
+    }
+
+    @Test fun aFailedFirstPickReleasesItsNewGrant() {
+        val uri = android.net.Uri.parse(root)
+        assertFalse(SafPicker.isHeld(resolver, uri))
+        TestDocumentsProvider.Behavior.unpluggedTree = treeName
+        assertEquals(SafCode.LOST_UNAVAILABLE, code { SafPicker.persist(resolver, ops, uri) })
+        assertFalse(SafPicker.isHeld(resolver, uri))
     }
 }

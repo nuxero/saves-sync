@@ -37,10 +37,13 @@ object SafPicker {
 
     /**
      * Takes the persistable grant for [uri], checks that Android kept it and that
-     * the folder can be opened. Returns the tree URI string. On failure the grant
-     * is released and a [SafException] is thrown.
+     * the folder can be opened. Returns the tree URI string. On failure a
+     * [SafException] is thrown, and the grant is released only when this call
+     * acquired it: picking an already granted tree again does not create a
+     * second grant, and an existing folder reference still needs that one.
      */
     fun persist(resolver: ContentResolver, ops: SafOps, uri: Uri): String {
+        val heldBefore = isHeld(resolver, uri)
         try {
             resolver.takePersistableUriPermission(uri, READ_WRITE)
         } catch (e: SecurityException) {
@@ -58,7 +61,7 @@ object SafPicker {
         }
         val problem = ops.rootProblem(SafOps.Tree(uri))
         if (problem != null) {
-            release(resolver, uri)
+            if (!heldBefore) release(resolver, uri)
             throw SafErrors.lost(problem)
         }
         return uri.toString()
