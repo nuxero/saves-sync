@@ -67,7 +67,7 @@ Each requirement uses EARS wording. "Traces to" names the source requirement in 
 
 **User story:** As the sync engine, I want folder operations to fail in the way the interface says.
 
-6.1 `createFolder` SHALL send `MKCOL` with a trailing slash. 201 SHALL be success. 405 SHALL throw `StorageAlreadyExists`. 409 SHALL throw `StorageNotFound` (the parent is missing). (Traces to: 10.7)
+6.1 `createFolder` SHALL first check with `PROPFIND` `Depth: 0` that the folder does not exist, and throw `StorageAlreadyExists` when it does, because some servers (`rclone serve webdav`) answer 201 to a `MKCOL` of an existing folder. IT SHALL then send `MKCOL` with a trailing slash. 201 SHALL be success. 405 SHALL throw `StorageAlreadyExists`. 409 SHALL throw `StorageNotFound` (the parent is missing). (Traces to: 10.7)
 6.2 `rename` SHALL first read the type of the source with `PROPFIND` `Depth: 0`, so that a collection is addressed with a trailing slash in both the source and the `Destination` header (some servers require it). IT SHALL then send `MOVE` with `Overwrite: F` and an absolute `Destination`. 201 and 204 SHALL be success. 404 SHALL throw `StorageNotFound`, 409 SHALL throw `StorageNotFound` (the destination's parent is missing), and 412 SHALL throw `StorageAlreadyExists`. (Traces to: 4.3, 4.7)
 6.3 `delete` SHALL send `DELETE`. 200, 202 and 204 SHALL be success. 404 SHALL throw `StorageNotFound`. A 207 answer SHALL be treated as a failure, because it means some members were not deleted: `StorageOtherError`. (Traces to: 4.9, 7.2)
 6.4 THE client SHALL NOT send `COPY`, `LOCK`, `PROPPATCH` or `REPORT`.

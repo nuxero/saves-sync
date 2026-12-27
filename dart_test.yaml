@@ -1,0 +1,4 @@
+tags:
+  # Needs a lot of time and disk. Skipped unless RUN_LARGE=1 (spec webdav-remote).
+  large:
+    timeout: 30m

@@ -47,9 +47,28 @@ final class StorageAccessLost extends StorageException {
   });
 }
 
-/// The server rejected the credentials (HTTP 401 or 403).
+/// Why the server or the app refused to authenticate.
+enum AuthFailedReason {
+  /// HTTP 401: the user name or password is wrong.
+  credentials,
+
+  /// HTTP 403: the account may not do this.
+  forbidden,
+
+  /// No password is saved, or the secret store could not give it. No request
+  /// was sent.
+  passwordUnavailable,
+}
+
+/// Authentication or permission failed. [reason] says which, because each
+/// needs a different action from the user.
 final class StorageAuthFailed extends StorageException {
-  const StorageAuthFailed(super.message, {super.cause});
+  final AuthFailedReason reason;
+  const StorageAuthFailed(
+    super.message, {
+    this.reason = AuthFailedReason.credentials,
+    super.cause,
+  });
 }
 
 /// A network failure. The only error the sync engine retries (R10.3).

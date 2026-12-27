@@ -23,12 +23,12 @@ test/
   adapters/webdav_*_test.dart            # NEW: one file per class above, plus the contract run
   adapters/webdav_rclone_test.dart       # NEW: runs only when WEBDAV_TEST_URL is set (CI job)
   adapters/webdav_large_test.dart        # NEW: tag `large`, memory test (section 8.2)
-tool/make_webdav_test_certs.sh           # NEW: regenerates the fixtures
+tool/make_webdav_test_certs.py           # NEW: regenerates the fixtures
 docs/webdav.md
 docs/manual-tests/webdav-remote.md
 ```
 
-No new layer. `adapters` may import `dart:io`, `domain` and `platform`. The endpoint rules live in `domain` because they are pure and `remotes-ui` will call them to validate the form.
+No new layer. `adapters` may import `dart:io`, `domain` and `platform`. The endpoint rules live in `domain` because they are pure and `remotes-ui` will call them to validate the form. For that reason `urlFor` takes a `List<String>` of segments (`RelPath.segments`), since `domain` cannot import `RelPath` from `platform`.
 
 New dependency: `xml` (section 3.2). No other.
 
@@ -82,7 +82,7 @@ External entities are not an issue: `xml` does not resolve external entities or 
 final class WebDavEndpoint {
   final Uri root;                 // https URL, path ends with '/', percent-encoding as typed (WD3.3)
   final List<String> basePath;    // decoded segments (WD3.4)
-  Uri urlFor(RelPath path, {bool collection = false});   // root + base + encoded segments
+  Uri urlFor(List<String> segments, {bool collection = false});   // root + base + encoded segments
   List<String> get requestRootSegments;                  // decoded segments of root.path + basePath (for href matching, 5.3)
 }
 sealed class EndpointResult {}
@@ -152,6 +152,8 @@ final class DavLimits {
 
 `dart:io` has only a connection timeout, so the others are `Future.timeout` around `request.close()` (the reply) and `Stream.timeout` on the response body, each of which aborts the request when it fires. `putReply` is long because a server may spend minutes after the last byte of a 4 GB upload before it answers (Nextcloud assembles and moves the file first). The value is a guess to be checked in `webdav-compat` (section 11, point 4). Tests inject millisecond values.
 
+`connect` limits the whole `openUrl` (TCP connect and TLS handshake), not only the TCP connect that `HttpClient.connectionTimeout` covers. A test found that a server that accepts the TCP connection and never answers the handshake otherwise hangs without limit.
+
 ### 5.4 Redirects and cancel
 
 Redirect rule (WD9): only for `PROPFIND`, `MKCOL`, `DELETE` and `GET`; only when `Location`, resolved against the request URL, equals the request URL with one `/` appended and has the same scheme, host and port; once per call. Everything else throws `StorageOtherError("The server moved this address. Check the URL of the remote.")`. `PUT` and `MOVE` are never repeated, because `PUT` has a consumed stream and `MOVE`'s `Destination` would be out of date.
@@ -166,7 +168,7 @@ URLs come from `endpoint.urlFor(path, collection: …)`; a collection URL ends w
 |---|---|---|---|
 | `list(path)` | `PROPFIND` `Depth: 1`, body in 6.1, URL with `/` | 207 | A 404 on `RelPath.root` is "base path not found" (WD10.6). The listing of a file (not a folder) returns one entry with the file's own segments, which is not the folder: it is the "neither itself nor children" case, so `StorageOtherError`. |
 | `stat(path)` | `PROPFIND` `Depth: 0`, URL without `/` | 207 | 404 gives `null`. A 301 that adds a `/` is followed once (WD9.2). The entry's name is the last segment of `path` (for the root, see below). |
-| `createFolder(path)` | `MKCOL`, URL with `/` | 201 | 405 exists, 409 parent missing. |
+| `createFolder(path)` | `PROPFIND` `Depth: 0`, then `MKCOL`, URL with `/` | 201 | 405 exists, 409 parent missing. The `PROPFIND` first is needed because `rclone serve webdav` answers 201 to a `MKCOL` of a folder that exists, which would break the "throws `StorageAlreadyExists`" rule of the interface (found by the rclone run, decision D9). A folder created by someone else between the two requests is not detected. |
 | `upload(...)` | `PUT` | 200, 201, 204, then the size check (6.2) | Section 8.1. |
 | `download(...)` | `GET` | 200 | Section 8.3. 206 and `Range` are never used. |
 | `rename(from, to)` | `PROPFIND` `Depth: 0` on `from`, then `MOVE` `Overwrite: F`, `Destination: <absolute URL>` | 201, 204 | Collections use a `/` in both URLs. A 404 from the PROPFIND throws `StorageNotFound` without a `MOVE`. |
@@ -349,7 +351,7 @@ If an implementation of `testRemoteStorage` has to change to work with WebDAV, t
 | `discard`: count and drop PUT bodies, answer GET with a generated stream | large tests |
 | `dtd`: answer with a `DOCTYPE` and an external entity | section 3.2 |
 
-The fixtures in `test/fixtures/webdav/` are a test CA (`ca.pem`), and a leaf certificate and key for `localhost`, `127.0.0.1` and `::1` signed by it, valid for 20 years. `tool/make_webdav_test_certs.sh` regenerates them with `openssl` (the sandbox that wrote this spec has no `openssl`, so the script and the files are written when the task is done). They are public test material and hold no secret that is used anywhere else; a note in the script says so. The client trusts the CA through `clientFactory`, which returns `HttpClient(context: SecurityContext(withTrustedRoots: false)..setTrustedCertificates('ca.pem'))`. A separate test starts the server with a certificate signed by another CA and checks `StorageOtherError` (certificate), and one with an expired leaf.
+The fixtures in `test/fixtures/webdav/` are a test CA (`ca.pem`), and leaf certificates with keys signed by it: `server` (valid 20 years, for `localhost`, `127.0.0.1` and `::1`), `expired_server`, `wrong_host_server` (for `another.example`), and `other_server` (signed by a second authority the client does not trust). `tool/make_webdav_test_certs.py` regenerates them with the Python `cryptography` package (the authoring sandbox has no `openssl`). They are public test material and hold no secret that is used anywhere else; a note in the script says so. The client trusts the CA through `clientFactory`, which returns `HttpClient(context: SecurityContext(withTrustedRoots: false)..setTrustedCertificates('ca.pem'))`. A separate test starts the server with a certificate signed by another CA and checks `StorageOtherError` (certificate), and one with an expired leaf.
 
 ### 10.2 What runs where
 
@@ -373,15 +375,14 @@ One sentinel user name and one password (`pw-SENTINEL-4c1d`), a log, and the fak
 
 ### 10.4 CI job `webdav-rclone`
 
+The job downloads the `rclone` release binary (the same one that was run in the authoring sandbox, v1.68.2), starts it with the fixture certificate and a random password, waits until it answers, and runs:
+
 ```
-docker run -d --name dav -p 8443:8443 -v $PWD/test/fixtures/webdav:/certs:ro -v $RUNNER_TEMP/dav:/data \
-  rclone/rclone:1.68 serve webdav /data --addr :8443 --cert /certs/server.pem --key /certs/server.key \
-  --user test --pass "$WEBDAV_TEST_PASSWORD"
-WEBDAV_TEST_URL=https://localhost:8443 WEBDAV_TEST_USER=test WEBDAV_TEST_PASSWORD=... \
-  flutter test test/adapters/webdav_rclone_test.dart test/adapters/webdav_large_test.dart --tags large
+WEBDAV_TEST_URL=https://127.0.0.1:8443/ WEBDAV_TEST_USER=test RUN_LARGE=1 \
+  flutter test test/adapters/webdav_rclone_test.dart test/adapters/webdav_large_test.dart
 ```
 
-The tests skip when `WEBDAV_TEST_URL` is unset, and fail when it is set and the server does not answer. Each test uses its own base path under the server root: `make()` generates `t-<random>/`, creates it with `MKCOL`, and returns the storage with that base path. The job generates a random password with `openssl rand -hex 16` into `$GITHUB_ENV` with `::add-mask::`. The image tag is pinned; the version is a guess to confirm at implementation (point 3 of section 11).
+The tests skip when `WEBDAV_TEST_URL` is unset (and the large ones unless `RUN_LARGE=1`), and fail when it is set and the server does not answer. Each contract test uses its own base folder (`t-<time>-<random>`), made with `MKCOL` through a storage on the server root. A Docker image was the first idea and was dropped: the binary runs the same in the sandbox and on the runner, with no container networking. The password is masked with `::add-mask::`; it shows in the process list of the runner, which is acceptable for a throwaway test server.
 
 ## 11. Decisions, open points and risks
 
@@ -392,6 +393,7 @@ Decisions (D1 and D2 are in section 3):
 - **D5.** A server that reports no size after a `PUT` passes with a log line. A stricter rule (fail) would make that server unusable for the connection test, which also accepts a missing size. Open for the owner: say so if R4.4 should be strict.
 - **D6.** 500 is transient (section 7.1).
 - **D7.** `upload` does not write to a temporary name and rename. `push` already uploads into `.partial-` folders, and a rename per file would double the request count.
+- **D9.** `createFolder` asks the server whether the folder exists before `MKCOL` (section 6). One extra small request per folder keeps the interface rule on servers that treat `MKCOL` as "make sure it exists".
 - **D8.** Passwords are cached in the `WebDavStorage` object, cleared on 401 (WD4.2). Reading the `SecretStore` per request would cost a Secret Service round trip for each of 10,000 files.
 
 Open points and risks:
@@ -405,9 +407,28 @@ Open points and risks:
    - Not covered by the spike: TLS (the spike used plain HTTP, because the sandbox has no `openssl`; TLS changes the error text, not the order of events, but the CI run should confirm), a real server's early replies, and Android.
    - Open: a quota check before a push (`quota-available-bytes`) would give a clear "no space" before any upload. It is not in this spec.
 2. **Memory** of `dart:io` `addStream`: the claim that it holds one chunk is documented behavior but is checked by the `large` test, not assumed.
-3. **CI recipe.** The `rclone/rclone` image tag, its `--cert`/`--key` flags, and `localhost` resolution inside the runner are not tested in this repository. The first CI run confirms them. If rclone's TLS proves difficult, run it behind `caddy` or fall back to a plain-HTTP loopback test with the same contract, which needs a test-only hook for `http://` that is not in this spec's public API.
+3. **CI recipe.** The commands of the `webdav-rclone` job were run in the authoring sandbox (rclone 1.68.2, same flags, same tests), and everything passed. The GitHub Actions job itself has not run yet; runner details (disk space for the 2.5 GiB file, `unzip`, the loopback address) are confirmed by its first run.
 4. **`putReply` of 10 minutes** is a guess. `webdav-compat` tunes it on Nextcloud and Synology.
 5. **Servers not tried.** Only the fake server and `rclone` run in this spec. Nextcloud, ownCloud, Apache, nginx and Synology behavior comes from their documentation (the trailing-slash rules in section 6, `Destination` handling) and is confirmed in `webdav-compat`. Listed here so nobody reads the passing contract suite as a compatibility claim.
 6. **Reverse proxies that rewrite hrefs or `Destination`** are not handled (section 6.1, 9). They fail with a clear error instead of a wrong result.
-7. **`testRemoteStorage` changes.** None known yet. Findings go in this list during the build.
+7. **`testRemoteStorage` changes.** None needed. It passes unchanged against the fake server and `rclone`. The one finding from the rclone run (MKCOL on an existing folder answers 201) was fixed in `createFolder`, not in the test function (D9).
 8. **Not included:** digest auth, bearer tokens, app-password creation help, `LOCK`, server-side `COPY`, `Range` requests and resume (each retry of a 4 GB file starts over; `push` can decide what to do), HTTP/2.
+
+## 12. Results of the build
+
+Measured in the authoring sandbox (Dart 3.14.5 and Flutter 3.50.4 on Linux x86_64, TLS on loopback):
+
+| Check | Result |
+|---|---|
+| Contract suite, fake server | 21 of 21 |
+| Contract suite, `rclone serve webdav` 1.68.2 | 21 of 21, after D9 |
+| `testRemoteStorage` on both | passes, leaves nothing |
+| Upload of 2.5 GiB to `rclone`, peak growth of resident memory | 23 MiB |
+| Download of 2.5 GiB from `rclone`, peak growth | 14 MiB |
+| Upload of 4 GiB + 1 byte to the discarding fake, peak growth | 9 MiB (the whole test run took 6 minutes) |
+| 10,000-entry listing | under 2 seconds (fake server) |
+| Whole suite | 1288 tests pass; `dart format` and `flutter analyze --fatal-infos` clean |
+
+Findings during the build, beyond those of the spike: `abort()` makes `addStream` finish without an error, so the pipeline checks the cancel token before it compares byte counts (otherwise a cancel read as "stream too short"); `HttpResponse.bufferOutput` must be off in a fake server that wants a body to arrive in pieces; the fake server must finish an aborted `PUT` before it handles the cleanup `DELETE`, as a real server does.
+
+Not run: the Actions job, a real Nextcloud, Apache, nginx or Synology, Android, and `docs/manual-tests/webdav-remote.md`.

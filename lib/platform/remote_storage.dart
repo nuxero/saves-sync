@@ -51,6 +51,9 @@ abstract interface class RemoteStorage {
   /// Streams [data] into a file of exactly [length] bytes. Replaces an
   /// existing file. The parent must exist. Throws StorageOtherError if the
   /// stream does not deliver exactly [length] bytes.
+  ///
+  /// An implementation checks the size of the stored file where the storage
+  /// can report it (R4.4), and throws StorageOtherError when it differs.
   Future<void> upload(
     RelPath path,
     Stream<List<int>> data, {
