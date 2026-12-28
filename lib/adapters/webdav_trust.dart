@@ -78,6 +78,8 @@ CertificateInfo certificateInfoOf(X509Certificate cert) => CertificateInfo(
 );
 
 /// Makes the client for one remote and installs the certificate callback.
+/// For a pin, the callback also compares the connection's host and port with
+/// the pin's origin.
 ///
 /// [clientFactory] replaces the system trust store in tests. It is not called
 /// for a pinned remote, and the callback is set after it returns, so it cannot
@@ -85,7 +87,6 @@ CertificateInfo certificateInfoOf(X509Certificate cert) => CertificateInfo(
 /// callback refuses.
 HttpClient createDavClient({
   required DavTrust trust,
-  required WebDavEndpoint endpoint,
   HttpClient Function()? clientFactory,
   required void Function(CertificateInfo rejected) onRejected,
 }) {
@@ -97,8 +98,6 @@ HttpClient createDavClient({
     ),
     SystemTrust() || PlainHttpTrust() => (clientFactory ?? HttpClient.new)(),
   };
-  final String host = endpoint.root.host.toLowerCase();
-  final int port = endpoint.root.port;
   c.badCertificateCallback = (X509Certificate cert, String h, int p) {
     final CertificateInfo info;
     try {
@@ -106,10 +105,11 @@ HttpClient createDavClient({
     } catch (_) {
       return false;
     }
+    // The pin counts only for the host and port it was given for (D4).
     if (trust is PinnedTrust &&
         info.sha256 == trust.pin.sha256 &&
-        h.toLowerCase() == host &&
-        p == port) {
+        webDavOrigin('https://${h.contains(':') ? '[$h]' : h}:$p') ==
+            trust.pin.origin) {
       return true;
     }
     onRejected(info);

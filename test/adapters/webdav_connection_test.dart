@@ -176,8 +176,9 @@ void main() {
       expect(h.server.requests.first.path, startsWith('/dav/Saves/'));
     });
 
+    // http:// is valid since webdav-tls; see webdav_plain_http_test.dart.
     for (final String url in <String>[
-      'http://example.com',
+      'ftp://example.com',
       'https://u:p@example.com',
       'not a url',
       '',

@@ -55,36 +55,59 @@ class _Node {
 /// Serves an in-memory tree below [prefix]. Every behavior a real server can
 /// show and the client must survive has a switch.
 class FakeWebDavServer {
-  FakeWebDavServer._(this._server, this.prefix, this.username, this.password);
+  FakeWebDavServer._(
+    this._server,
+    this.prefix,
+    this.username,
+    this.password, {
+    required this.plainHttp,
+  });
 
   static const String fixtureDir = 'test/fixtures/webdav';
 
   /// Starts a server. [cert] is the leaf file stem in `test/fixtures/webdav`.
+  /// [plainHttp] serves `http://` without TLS (spec `webdav-tls`).
   static Future<FakeWebDavServer> start({
     String prefix = '/dav',
     String username = 'alice',
     String password = 'pässword:1',
     String cert = 'server',
+    bool plainHttp = false,
   }) async {
-    final SecurityContext ctx = SecurityContext(withTrustedRoots: false)
-      ..useCertificateChain('$fixtureDir/$cert.pem')
-      ..usePrivateKey('$fixtureDir/$cert.key');
-    final HttpServer s = await HttpServer.bindSecure(
-      InternetAddress.loopbackIPv4,
-      0,
-      ctx,
-    );
+    final HttpServer s = await _bind(plainHttp ? null : cert, 0);
     final FakeWebDavServer f = FakeWebDavServer._(
       s,
       prefix,
       username,
       password,
+      plainHttp: plainHttp,
     );
     s.listen(f._handle);
     return f;
   }
 
-  final HttpServer _server;
+  static Future<HttpServer> _bind(String? cert, int port) {
+    if (cert == null) {
+      return HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    }
+    final SecurityContext ctx = SecurityContext(withTrustedRoots: false)
+      ..useCertificateChain('$fixtureDir/$cert.pem')
+      ..usePrivateKey('$fixtureDir/$cert.key');
+    return HttpServer.bindSecure(InternetAddress.loopbackIPv4, port, ctx);
+  }
+
+  /// Closes the listener and every connection, and listens again on the same
+  /// port with the certificate [cert], keeping the tree and the switches.
+  /// Models a server whose certificate was replaced (spec `webdav-tls`).
+  Future<void> restart({required String cert}) async {
+    final int p = port;
+    await _server.close(force: true);
+    _server = await _bind(cert, p);
+    _server.listen(_handle);
+  }
+
+  final bool plainHttp;
+  HttpServer _server;
   final String prefix;
   final String username;
 
@@ -93,8 +116,8 @@ class FakeWebDavServer {
 
   int get port => _server.port;
 
-  /// `https://127.0.0.1:<port><prefix>`
-  String get url => 'https://127.0.0.1:$port$prefix';
+  /// `https://127.0.0.1:<port><prefix>`, or `http://` for [plainHttp].
+  String get url => '${plainHttp ? 'http' : 'https'}://127.0.0.1:$port$prefix';
 
   /// A client that trusts only the test authority.
   static HttpClient trustingClient() => HttpClient(

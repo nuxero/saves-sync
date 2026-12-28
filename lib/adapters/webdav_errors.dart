@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import '../domain/models/certificate.dart';
 import '../platform/storage_exception.dart';
 
 const String _noSpace =
@@ -147,3 +148,48 @@ StorageException mapTransportError(Object e, {required String host}) {
     cause: cause,
   );
 }
+
+// ---- spec webdav-tls --------------------------------------------------------
+
+const String plainHttpNotConfirmedMessage =
+    'This remote uses http://, so the password and saves would travel '
+    'unencrypted. Open the remote and confirm, or change the address to '
+    'https://.';
+const String certificateUntrustedMessage =
+    "This device does not trust the server's certificate. Open the remote to "
+    "check the certificate, and trust it only if it is your server's.";
+const String certificateChangedMessage =
+    "The server's certificate changed since you trusted it. Open the remote "
+    'and compare the new certificate before you trust it.';
+const String httpsOnlyMessage =
+    'The server only accepts https://. Change the address of the remote to '
+    'https://.';
+
+/// The error for a request to an `http://` address without a confirmation.
+const StorageTrustRequired plainHttpNotConfirmed = StorageTrustRequired(
+  plainHttpNotConfirmedMessage,
+  problem: TrustProblem.plainHttpNotConfirmed,
+);
+
+/// The error for a handshake that the certificate callback refused. [pinned]
+/// is the saved pin, or null when the remote uses system trust.
+StorageTrustRequired certificateRejected(
+  CertificateInfo presented,
+  CertificatePin? pinned,
+) => pinned == null
+    ? StorageTrustRequired(
+        certificateUntrustedMessage,
+        problem: TrustProblem.certificateUntrusted,
+        presented: presented,
+      )
+    : StorageTrustRequired(
+        certificateChangedMessage,
+        problem: TrustProblem.certificateChanged,
+        presented: presented,
+        pinned: pinned,
+      );
+
+/// The `HandshakeException` that follows a `false` from the certificate
+/// callback names `CERTIFICATE_VERIFY_FAILED` (spike, design 11.1 e).
+bool isCertificateVerifyFailure(Object e) =>
+    e is HandshakeException && _mentionsCertificate(e);
