@@ -102,33 +102,48 @@ bool _mentionsCertificate(Object e) {
 
 /// Maps a failure from `dart:io` or a timeout. [host] is only for the
 /// "could not reach" message. [cause] keeps the original for debugging.
+/// The `cause` of a transport failure: only the type of the `dart:io`
+/// exception. Its text can hold the request URI, and so the user name when
+/// the address path contains it (WD4.5).
+final class TransportCause {
+  const TransportCause(this.type);
+  final String type;
+
+  @override
+  String toString() => type;
+}
+
 StorageException mapTransportError(Object e, {required String host}) {
   if (e is StorageException) return e;
+  final TransportCause cause = TransportCause(e.runtimeType.toString());
   if (e is CertificateException ||
       (e is HandshakeException && _mentionsCertificate(e))) {
     return StorageOtherError(
       "The server's certificate is not trusted, has expired or does not "
       'match the address. Check the URL of the remote.',
-      cause: e,
+      cause: cause,
     );
   }
   if (e is SocketException) {
     return StorageNetworkError(
       'Could not reach the server $host. Check your Wi-Fi and the address.',
-      cause: e,
+      cause: cause,
     );
   }
   if (e is TimeoutException) {
     return StorageNetworkError(
       'The server did not answer in time. Check your connection and try again.',
-      cause: e,
+      cause: cause,
     );
   }
   if (e is HandshakeException || e is TlsException || e is HttpException) {
     return StorageNetworkError(
       'The connection to the server broke. Try again.',
-      cause: e,
+      cause: cause,
     );
   }
-  return StorageOtherError('The server gave an unexpected answer.', cause: e);
+  return StorageOtherError(
+    'The server gave an unexpected answer.',
+    cause: cause,
+  );
 }

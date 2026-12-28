@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:save_sync/adapters/webdav_errors.dart';
 import 'package:save_sync/adapters/webdav_http.dart';
 import 'package:save_sync/adapters/webdav_storage.dart';
 import 'package:save_sync/data/in_memory_operation_log.dart';
@@ -28,6 +29,17 @@ class _ThrowingStore extends FakeSecretStore {
   @override
   Future<String?> readPassword(String remoteId) async =>
       throw const SecretStoreLocked();
+}
+
+class _LockableStore extends FakeSecretStore {
+  bool locked = true;
+  int reads = 0;
+  @override
+  Future<String?> readPassword(String remoteId) async {
+    reads++;
+    if (locked) throw const SecretStoreLocked();
+    return super.readPassword(remoteId);
+  }
 }
 
 const DavLimits _fast = DavLimits(
@@ -159,6 +171,31 @@ void main() {
       },
     );
 
+    test(
+      'after a locked keyring is unlocked, the same storage works',
+      () async {
+        final _LockableStore store = _LockableStore();
+        await store.writePassword('r1', h.server.password);
+        h.server.makeDir(<String>['b']);
+        final EndpointValid e =
+            parseWebDavEndpoint(h.server.url, 'b') as EndpointValid;
+        final WebDavStorage s = WebDavStorage(
+          endpoint: e.endpoint,
+          username: h.server.username,
+          remoteId: 'r1',
+          secrets: store,
+          clientFactory: FakeWebDavServer.trustingClient,
+        );
+        await expectLater(
+          s.list(RelPath.root),
+          throwsA(isA<StorageAuthFailed>()),
+        );
+        store.locked = false;
+        expect(await s.list(RelPath.root), isEmpty);
+        expect(store.reads, 2);
+      },
+    );
+
     test('a user name with ":" is refused when the storage is made', () {
       final EndpointValid e =
           parseWebDavEndpoint(h.server.url, 'b') as EndpointValid;
@@ -229,6 +266,20 @@ void main() {
   });
 
   group('network failures', () {
+    test('the cause of a transport error keeps only its type', () {
+      // dart:io puts the request URI in HttpException, and the path of the
+      // address can hold the user name (WD4.5).
+      final StorageException e = mapTransportError(
+        HttpException(
+          'Connection closed',
+          uri: Uri.parse('https://h/remote.php/dav/files/alice/x'),
+        ),
+        host: 'h',
+      );
+      expect(e, isA<StorageNetworkError>());
+      expect('${e.cause}', 'HttpException');
+    });
+
     late DavHarness h;
     setUp(() async => h = await DavHarness.start());
     tearDown(() => h.close());
@@ -407,6 +458,32 @@ void main() {
         s.list(RelPath.root, cancel: t),
         const Duration(milliseconds: 200),
       );
+    });
+
+    test('an upload cancelled while connecting sends no cleanup', () async {
+      // No PUT byte was written, so a DELETE could only remove a file that
+      // was there before. A second connection would be that DELETE.
+      final ServerSocket ss = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      final List<Socket> held = <Socket>[];
+      ss.listen(held.add);
+      addTearDown(() async {
+        for (final Socket x in held) {
+          x.destroy();
+        }
+        await ss.close();
+      });
+      final WebDavStorage s = h.make(url: 'https://127.0.0.1:${ss.port}/');
+      final CancelToken t = CancelToken();
+      await cancelAfter(
+        t,
+        s.upload(RelPath(['f']), _bytes(<int>[1, 2, 3]), length: 3, cancel: t),
+        const Duration(milliseconds: 200),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(held, hasLength(1));
     });
 
     test('while waiting for the reply', () async {

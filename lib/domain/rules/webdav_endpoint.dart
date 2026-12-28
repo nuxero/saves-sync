@@ -97,7 +97,15 @@ EndpointResult parseWebDavEndpoint(String url, String? basePath) {
       'The address is not valid. Check it for typing mistakes.',
     );
   }
-  if (uri.userInfo.isNotEmpty || text.contains('@')) {
+  // Only the authority can carry credentials. `@` in the path is a normal
+  // character, for example `/files/alice@example.com/`. The raw text is
+  // checked too, because `https://@host/` has an empty user info.
+  final String rest = text.substring(schemeEnd + 3);
+  final int authorityEnd = rest.indexOf(RegExp('[/?#]'));
+  final String authority = authorityEnd < 0
+      ? rest
+      : rest.substring(0, authorityEnd);
+  if (uri.userInfo.isNotEmpty || authority.contains('@')) {
     return const EndpointInvalid(
       'Do not put the user name or password in the address. '
       'Use the user name and password fields.',

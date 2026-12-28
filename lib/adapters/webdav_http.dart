@@ -184,6 +184,8 @@ final class DavHttp {
 
   Future<String> _getPassword() => _password ??= _loadPassword();
 
+  /// Only a password that was read is cached. Any failure clears the cache,
+  /// so the next call reads again, for example after the keyring is unlocked.
   Future<String> _loadPassword() async {
     try {
       final String? p = await readPassword();
@@ -196,6 +198,7 @@ final class DavHttp {
       }
       return p;
     } on SecretStoreException catch (e) {
+      _password = null;
       throw StorageAuthFailed(
         e.message,
         reason: AuthFailedReason.passwordUnavailable,
@@ -267,7 +270,8 @@ final class DavHttp {
   /// [DavWriteFailed] when the body of an upload could not be written. A 401
   /// clears the cached password. [stream] and [length] send a body of exactly
   /// [length] bytes without chunked encoding; [body] sends a small body from
-  /// memory.
+  /// memory. [onBodyStart] runs once, just before the first body byte of
+  /// [stream] is written: from then on the server may hold part of the file.
   Future<DavResponse> send(
     String method,
     Uri url, {
@@ -279,6 +283,7 @@ final class DavHttp {
     void Function(int sent)? onSent,
     Duration? replyTimeout,
     bool followSlashRedirect = true,
+    void Function()? onBodyStart,
   }) async {
     cancel?.throwIfCancelled();
     final String pw = await _getPassword();
@@ -295,6 +300,10 @@ final class DavHttp {
         cancel,
         onLate: (HttpClientRequest late) => late.abort(),
       );
+      if (cancel?.isCancelled ?? false) {
+        r.abort();
+        throw const StorageCancelled();
+      }
       r.followRedirects = false;
       headers.forEach(r.headers.set);
       r.headers.set(HttpHeaders.authorizationHeader, auth);
@@ -316,6 +325,7 @@ final class DavHttp {
             onSent?.call(sent);
             return c;
           });
+          onBodyStart?.call();
           try {
             await r.addStream(counted);
           } on _TooLong {

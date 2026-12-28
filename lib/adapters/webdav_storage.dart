@@ -108,8 +108,9 @@ final class WebDavStorage implements RemoteStorage {
       await _fail(r, 'PROPFIND', isRoot: path.isRoot);
     }
     final String text = await _readText(r, 'PROPFIND');
+    final MultiStatus ms;
     try {
-      return parseMultiStatus(text);
+      ms = parseMultiStatus(text);
     } on FormatException catch (e) {
       throw await _http.fail(
         'PROPFIND',
@@ -121,6 +122,18 @@ final class WebDavStorage implements RemoteStorage {
         ),
       );
     }
+    // A server may report the whole resource as missing inside a 207.
+    final List<String> self = _requestSegments(path);
+    for (final DavFailedEntry f in ms.failed) {
+      if (!_sameSegments(f.segments, self)) continue;
+      if (f.status == 404) throw _NotThere();
+      throw await _http.fail(
+        'PROPFIND',
+        f.status,
+        mapStatus(f.status, 'PROPFIND', isRoot: path.isRoot),
+      );
+    }
+    return ms;
   }
 
   List<String> _requestSegments(RelPath path) => <String>[
@@ -270,6 +283,9 @@ final class WebDavStorage implements RemoteStorage {
   }) async {
     cancel?.throwIfCancelled();
     final DavResponse r;
+    // Until the first body byte is written the server has not touched the
+    // destination, so there is nothing to clean up (WD7.5).
+    bool bodyStarted = false;
     try {
       r = await _http.send(
         'PUT',
@@ -281,14 +297,15 @@ final class WebDavStorage implements RemoteStorage {
         length: length,
         onSent: onProgress,
         cancel: cancel,
+        onBodyStart: () => bodyStarted = true,
       );
     } on DavWriteFailed catch (w) {
       throw await _explainWriteFailure(path, w);
     } on DavBodyError catch (b) {
-      await _removeIncomplete(path);
+      if (bodyStarted) await _removeIncomplete(path);
       throw await _http.fail('PUT', null, b.error);
     } on StorageCancelled {
-      await _removeIncomplete(path);
+      if (bodyStarted) await _removeIncomplete(path);
       rethrow;
     }
     if (r.status != 200 && r.status != 201 && r.status != 204) {
@@ -300,7 +317,14 @@ final class WebDavStorage implements RemoteStorage {
   }
 
   /// Best-effort DELETE of a file that an upload left incomplete (WD7.5).
-  Future<void> _removeIncomplete(RelPath path) async {
+  ///
+  /// A PUT never turns a folder into a file, so a folder at [path] was there
+  /// before and is left alone. Unless [knownFile], one `PROPFIND` `Depth: 0`
+  /// looks for such a folder first. Any other answer, including "missing"
+  /// and an error, still sends the DELETE: the server may write the partial
+  /// file only after it notices the aborted upload.
+  Future<void> _removeIncomplete(RelPath path, {bool knownFile = false}) async {
+    if (!knownFile && await _isFolder(path)) return;
     try {
       final DavResponse r = await _http.send(
         'DELETE',
@@ -310,6 +334,23 @@ final class WebDavStorage implements RemoteStorage {
       await r.discard();
     } catch (_) {
       // The caller already has an error to report.
+    }
+  }
+
+  Future<bool> _isFolder(RelPath path) async {
+    try {
+      final MultiStatus ms = await _propfind(
+        path,
+        '0',
+        collection: false,
+        replyTimeout: _http.limits.cleanup,
+      );
+      final List<String> self = _requestSegments(path);
+      return ms.entries.any(
+        (DavEntry e) => _sameSegments(e.segments, self) && e.isDirectory,
+      );
+    } catch (_) {
+      return false;
     }
   }
 
@@ -383,7 +424,7 @@ final class WebDavStorage implements RemoteStorage {
       return;
     }
     if (stored != length) {
-      await _removeIncomplete(path);
+      await _removeIncomplete(path, knownFile: e.type == EntryType.file);
       throw await _http.fail(
         'PUT',
         null,

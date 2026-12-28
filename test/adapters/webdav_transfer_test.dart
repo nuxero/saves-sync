@@ -104,6 +104,17 @@ void main() {
       expect(h.server.exists(['b', 'f.sav']), isFalse);
     });
 
+    test('a failed PUT onto an existing folder leaves the folder', () async {
+      h.server.makeDir(['b', 'f.sav']);
+      h.server.putFile(['b', 'f.sav', 'keep'], <int>[1, 2, 3]);
+      await expectLater(
+        s.upload(f, chunks(pattern(100000)), length: 300000),
+        throwsA(isA<StorageOtherError>()),
+      );
+      expect(h.server.fileBytes(['b', 'f.sav', 'keep']), <int>[1, 2, 3]);
+      expect(h.server.requestsOf('DELETE'), isEmpty);
+    });
+
     test(
       'cancel in the middle removes a partial file the server kept',
       () async {

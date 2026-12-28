@@ -54,6 +54,15 @@ void main() {
       expect(m, contains('user name'));
       expect(m, isNot(contains('secret')));
       bad('https://me@dav.example.com/');
+      bad('https://@dav.example.com/');
+    });
+    test('"@" in the path is not user info', () {
+      expect(
+        ok('https://dav.example.com/remote.php/dav/files/alice@example.com/')
+            .root
+            .path,
+        '/remote.php/dav/files/alice@example.com/',
+      );
     });
     test('query and fragment are rejected', () {
       bad('https://dav.example.com/?a=1');

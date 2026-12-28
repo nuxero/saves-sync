@@ -272,6 +272,32 @@ void main() {
       );
     });
 
+    test(
+      'a 207 that reports the resource as 404 is null, not a file',
+      () async {
+        final WebDavStorage s = h.make(base: 'b');
+        // The fake answers a plain 404 for a path it does not have, so the
+        // path must exist there for the 207 body below to be sent.
+        h.server.putFile(['b', 'x'], <int>[1]);
+        h.server.propfindBody = _ms([
+          '<D:response><D:href>/dav/b/x</D:href>'
+              '<D:status>HTTP/1.1 404 Not Found</D:status></D:response>',
+        ]);
+        // createFolder relies on this null to not take x for a folder.
+        expect(await s.stat(RelPath(['x'])), isNull);
+      },
+    );
+
+    test('a listing skips a child reported as 404 for the whole', () async {
+      final WebDavStorage s = h.make(base: 'b');
+      h.server.propfindBody = _ms([
+        _resp('/dav/b/', dir: true),
+        '<D:response><D:href>/dav/b/gone</D:href>'
+            '<D:status>HTTP/1.1 404 Not Found</D:status></D:response>',
+      ]);
+      expect(await s.list(RelPath.root), isEmpty);
+    });
+
     test('a redirect that only adds a slash is followed once', () async {
       final WebDavStorage s = h.make(base: 'b');
       await s.createFolder(RelPath(['g']));

@@ -20,12 +20,24 @@ final class DavEntry {
   final DateTime? modified;
 }
 
+/// A `response` whose own `status` (not a `propstat` one) is not 2xx, for
+/// example `HTTP/1.1 404 Not Found` for the whole resource.
+final class DavFailedEntry {
+  const DavFailedEntry(this.segments, this.status);
+  final List<String> segments;
+  final int status;
+}
+
 final class MultiStatus {
-  const MultiStatus(this.entries, this.malformed);
+  const MultiStatus(this.entries, this.malformed, [this.failed = const []]);
   final List<DavEntry> entries;
 
   /// Entries skipped because the `href` could not be decoded.
   final int malformed;
+
+  /// Responses that report a failure for the whole resource. They are not in
+  /// [entries].
+  final List<DavFailedEntry> failed;
 }
 
 const String _dav = 'DAV:';
@@ -49,6 +61,7 @@ MultiStatus parseMultiStatus(String body) {
     throw const FormatException('not a multistatus answer');
   }
   final List<DavEntry> out = <DavEntry>[];
+  final List<DavFailedEntry> failed = <DavFailedEntry>[];
   int malformed = 0;
   for (final XmlElement r in _kids(root, 'response')) {
     final Iterable<XmlElement> hrefs = _kids(r, 'href');
@@ -59,6 +72,14 @@ MultiStatus parseMultiStatus(String body) {
     if (segs == null) {
       malformed++;
       continue;
+    }
+    final Iterable<XmlElement> own = _kids(r, 'status');
+    if (own.isNotEmpty) {
+      final int? code = _statusCode(own.first.innerText);
+      if (code == null || code < 200 || code > 299) {
+        failed.add(DavFailedEntry(segs, code ?? 0));
+        continue;
+      }
     }
     bool isDir = false;
     int? size;
@@ -83,7 +104,13 @@ MultiStatus parseMultiStatus(String body) {
     }
     out.add(DavEntry(segs, isDir, isDir ? null : size, modified));
   }
-  return MultiStatus(out, malformed);
+  return MultiStatus(out, malformed, failed);
+}
+
+/// The code of a status line such as `HTTP/1.1 404 Not Found`.
+int? _statusCode(String line) {
+  final List<String> parts = line.trim().split(RegExp(r'\s+'));
+  return parts.length < 2 ? null : int.tryParse(parts[1]);
 }
 
 DateTime? _date(String s) {
