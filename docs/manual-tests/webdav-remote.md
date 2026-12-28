@@ -6,6 +6,8 @@ Use a test account and a test folder. Nothing here needs real save data.
 
 ## 1. A real server (Nextcloud or Synology)
 
+To run the automated server tests against a real server, and to add it to the compatibility table, see `docs/manual-tests/webdav-compat.md`. The steps below check the app itself.
+
 1. Create an app password or a test user, and an empty folder `save-sync-test`.
 2. Add a WebDAV remote with the server's WebDAV address (Nextcloud: `https://<host>/remote.php/dav/files/<user>`), base path `save-sync-test`.
 3. Run "Test connection". Expect every step to pass. If one fails, note the step and the message, then check the server's access log for the status it sent.

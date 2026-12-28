@@ -6,7 +6,7 @@ How Save Sync talks to a WebDAV server (specs `webdav-remote` and `webdav-tls`).
 
 RFC 4918 `PROPFIND` (`Depth: 0` and `Depth: 1`), `MKCOL`, `PUT`, `GET`, `HEAD`, `MOVE` with `Overwrite: F`, and `DELETE`, behind HTTP Basic authentication, over HTTPS or, when the user confirmed it, plain HTTP. The app sends no other method (`COPY`, `LOCK`, `PROPPATCH` and `REPORT` are never used).
 
-Tested so far against `rclone serve webdav` (in CI) and an in-process fake server. Nextcloud, ownCloud, Apache `mod_dav`, nginx `dav-ext` and Synology are covered by the `webdav-compat` spec; until then their behavior is not confirmed.
+Tested in CI against `rclone serve webdav`, Apache `mod_dav_fs`, nginx with `dav-ext`, and Nextcloud, and in every test run against an in-process fake server. ownCloud and Synology are checked by hand. See "Server compatibility" below for versions, settings and differences.
 
 ## Address and base path
 
@@ -25,7 +25,7 @@ Every file and folder name is encoded as one URL segment: all bytes except `A-Z 
 | create folder | a `PROPFIND` first (`rclone` answers 201 for a folder that exists), then `MKCOL` with a trailing `/` |
 | upload | `PUT` with `Content-Length`, never chunked, streamed. Then a `PROPFIND` (or `HEAD`) to check the stored size |
 | download | `GET` with `Accept-Encoding: identity`, streamed |
-| rename | `PROPFIND` for the type, then `MOVE`, `Overwrite: F`, absolute `Destination` (trailing `/` for folders) |
+| rename | `PROPFIND` for the type, a `PROPFIND` on the destination (refused if it exists, so a server that ignores `Overwrite: F` cannot replace a snapshot), then `MOVE`, `Overwrite: F`, absolute `Destination` (trailing `/` for folders) |
 | delete | `DELETE` (retried once with a trailing `/` when a server answers 409 for a folder) |
 
 `Authorization: Basic …` goes on every request from the start. The app does not wait for a 401, because an upload body cannot be sent twice.
@@ -98,6 +98,59 @@ Compare the fingerprint the app shows (32 pairs like `AB:CD:…`) with the serve
 
 What the pin protects against: once the right certificate is trusted, someone on the network cannot put another certificate in front of the server. What it does not protect against: the first trust (if an attacker is in the path at that moment, you see their certificate; that is why you compare), a stolen server key, and an expired certificate that keeps working.
 
+## Server compatibility
+
+Spec `webdav-compat`. "CI" means the CI job `webdav-compat` runs the `RemoteStorage` contract, "Test connection", names with special characters, the snapshot layout, cut connections and a 2.5 GiB file against that server on every pull request. The answers each server gave are saved in `test/fixtures/webdav/answers/<server>/`.
+
+| Server | Version | Tested | Server URL | Settings to change | Result |
+|---|---|---|---|---|---|
+| rclone serve webdav | 1.68.2 | CI | `https://host:port/` | none | works |
+| Apache httpd `mod_dav_fs` | 2.4.72 (Debian 12) | CI | `https://host/<location>/` | `LimitRequestBody 0` (the default since 2.4.54 refuses bodies over 1 GiB with 413) | works |
+| nginx `dav` + `dav-ext` | 1.22.1, dav-ext 3.0.0 (Debian 12) | CI | `https://host/<location>/` | `client_max_body_size 0` (default 1 MiB), `create_full_put_path off`, the `dav-ext` module for `PROPFIND` | **not usable**: listings leave out names that start with a dot, so "Test connection" fails (see below) |
+| Nextcloud | 35.0.4 | CI (plain HTTP) | `https://host/remote.php/dav/files/<user-id>/` | the web server's upload limit (`APACHE_BODY_LIMIT` in the Docker image, default 1 GiB) | works; refuses file names ending in `.part` |
+| ownCloud | — | by hand | `https://host/remote.php/dav/files/<user>/` | — | not checked yet |
+| Synology DSM | — | by hand | `https://host:5006/<shared folder>/` | WebDAV Server package, HTTPS port | not checked yet |
+
+What each server does where they differ, and what the app does about it:
+
+| Behavior | rclone | Apache | nginx | Nextcloud | App |
+|---|---|---|---|---|---|
+| `href` encoding | upper-case hex, `; = & + @ :` raw | lower-case hex, `( ) ' ; = & + @ :` raw | upper-case hex, `( ) ' ; = & + @ :` raw | lower-case hex, `( ) @ :` raw | compares decoded names |
+| Folder without `/` (`PROPFIND`, `DELETE`, `MOVE`, `GET`) | answered | 301 to the address with `/`, with its own encoding | `PROPFIND` answered, `DELETE` 409, `MOVE` 400, `GET` 301 | answered | always sends `/` for folders; follows a 301 that only adds `/`, comparing decoded names |
+| `MKCOL` of an existing folder | 201 | 405 | 405 | 405 | checks with `PROPFIND` first |
+| `MKCOL` without `/` | 201 | 201 | 409 | 201 | always sends `/` |
+| `PUT` into a missing folder | 409 | 409 | **500** | 404 | after a 500, checks the folder and reports "not found" when it is missing |
+| `MOVE` onto an existing target, `Overwrite: F` | 412, target kept | 412 | 412 | 412 | checks the target first, then relies on 412 |
+| Names starting with `.` in a listing | listed | listed | **left out** | listed | "Test connection" fails at "list shows the new folder" |
+| Unicode form of names | as sent | as sent | as sent | **NFC** in listings | listings show the server's form; a file pushed as `e` + U+0301 is pulled as `é` |
+| Names refused | none | none | none | `*.part` (400, "forbidden file type") | "The server does not accept this file or folder name" |
+| `getcontentlength` on folders | absent | in a 404 `propstat` | absent | absent | folder size is null |
+| Chunked `PUT` (the app never sends one) | accepted | accepted | accepted | accepted | sends `Content-Length` always |
+| Partial file after a cut `PUT` | kept (the part that arrived) | none | none | none | the sync engine deletes the partial snapshot (R4.9) |
+| Time after the last byte of a 2.5 GiB `PUT` | 74 ms | 81 ms | 74 ms | 23 s (assembles the file) | waits up to 10 min |
+
+Measured in the authoring sandbox (loopback, same versions as CI). The CI runs print the same numbers.
+
+### Nextcloud
+
+- Use `https://<host>/remote.php/dav/files/<user-id>/` as the server URL. `<user-id>` is the account's user ID, which is not always the login name (for example with LDAP or e-mail login). The Files app shows the exact address under Files settings > WebDAV.
+- The older address `https://<host>/remote.php/webdav/` works too, and is tested.
+- An account with two-factor login needs an app password: Settings > Security > Devices & sessions > Create new app password.
+- Nextcloud refuses files whose names end in `.part`. A game that writes such files cannot be pushed to Nextcloud.
+- Large uploads: the web server in front of Nextcloud must accept them (`LimitRequestBody` for Apache, `client_max_body_size` for nginx, `APACHE_BODY_LIMIT` in the official Docker image). After the last byte Nextcloud needs some seconds per GiB to finish the file.
+
+### Apache `mod_dav_fs`
+
+A minimal share is in `tool/webdav-servers/apache/httpd.conf`: `Dav On` on a directory, Basic authentication, TLS, and `LimitRequestBody 0`.
+
+### nginx with `dav-ext`
+
+The `dav-ext` module leaves names that start with a dot out of `PROPFIND` listings, while `GET` and `Depth: 0` still find them. The app cannot see partial snapshots (`.partial-…`) there, and a snapshot of a save folder that holds a dot file would look as if the file were missing, so a pull would delete it locally (the local backup would still have it). "Test connection" checks for this and fails with "The server leaves names that start with a dot out of folder listings". Use another server. The rest works: `tool/webdav-servers/nginx/nginx.conf` passes every other test.
+
+### Checking a server by hand
+
+`docs/manual-tests/webdav-compat.md` runs the same tests against any server and adds a row here.
+
 ## Servers behind a reverse proxy
 
 A proxy that changes the path in `href` answers, or the host in a `MOVE` `Destination`, breaks listing or renaming. A listing whose entries do not match the request is reported as an error and never as an empty folder. The "Test connection" step that fails shows which one.
@@ -109,4 +162,5 @@ A proxy that changes the path in `href` answers, or the host in a `MOVE` `Destin
 
 - `flutter test` runs the shared `RemoteStorage` contract against an in-process HTTPS server with fault switches (`test/fakes/fake_webdav_server.dart`).
 - The server uses a test certificate authority in `test/fixtures/webdav/`. `tool/make_webdav_test_certs.py` regenerates it (needs the Python `cryptography` package). The keys are public test material.
-- CI job `webdav-rclone` runs the contract, the connection test and the large-file memory tests (`RUN_LARGE=1`) against `rclone serve webdav`. To run it by hand, start `rclone serve webdav <dir> --addr 127.0.0.1:8443 --cert test/fixtures/webdav/server.pem --key test/fixtures/webdav/server.key --user test --pass <pw>` and set `WEBDAV_TEST_URL=https://127.0.0.1:8443/`, `WEBDAV_TEST_USER=test`, `WEBDAV_TEST_PASSWORD=<pw>`.
+- CI job `webdav-compat` runs `webdav_server_test.dart` and the large-file memory test (`RUN_LARGE=1`) against rclone, Apache, nginx and Nextcloud, then captures their answers with `tool/webdav_capture.dart` and parses them. `tool/webdav-servers/start.sh <server>` starts one of them on a machine with Docker (rclone needs no Docker) and prints the variables the tests read: `eval "$(tool/webdav-servers/start.sh apache)"`, then `flutter test test/adapters/webdav_server_test.dart`, then `tool/webdav-servers/stop.sh apache`.
+- `webdav_answers_test.dart` (in `flutter test`) serves every saved answer back through the fake server and checks that `list` and `stat` read it.

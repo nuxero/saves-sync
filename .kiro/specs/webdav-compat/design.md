@@ -6,35 +6,39 @@ Section numbers here are referred to by `tasks.md`. Requirement IDs (WC1 to WC8)
 
 ```
 lib/adapters/
-  webdav_storage.dart                    # rename checks the destination (D3); positional self entry (D2, if task 2 confirms)
+  webdav_storage.dart                    # rename checks the destination (D3); PUT 500 checks the parent (F1)
   webdav_http.dart                       # slash redirect compared by decoded segments (D4)
-  webdav_errors.dart                     # only if task 2 finds a "name not allowed" status (WC3.11)
+  webdav_errors.dart                     # 400 to PUT, MKCOL, MOVE: "does not accept this name" (F2, WC3.11)
+lib/platform/
+  connection_test.dart                   # + step listShowsNew (F3, section 13)
 test/
   adapters/webdav_server_test.dart       # NEW: replaces webdav_rclone_test.dart; runs against WEBDAV_TEST_SERVER (section 7)
-  adapters/webdav_large_test.dart        # reads the same variables; size per server (D9)
+  adapters/webdav_large_test.dart        # reads the same variables; size per server (D9); prints the time after the last byte
   adapters/webdav_answers_test.dart      # NEW: parses every captured answer (section 6.3)
   adapters/webdav_compat_fake_test.dart  # NEW: one test per fake-server switch added for a fix (WC8.1)
+  adapters/webdav_cutting_proxy_test.dart  # NEW: the proxy against the fake server
   fakes/cutting_proxy.dart               # NEW: TCP proxy that cuts after N bytes (section 8)
   fakes/server_profiles.dart             # NEW: the known differences the tests expect (section 7.2)
+  fakes/webdav_test_server.dart          # NEW: reads the variables of 7.1, builds storages and fresh folders
   fakes/fake_webdav_server.dart          # + switches for the fixes (section 5)
   fixtures/webdav/answers/<server>/      # NEW: captured answers (section 6)
 tool/
   webdav_capture.dart                    # NEW: raw requests, writes the captures (section 6)
   webdav-servers/
     start.sh, stop.sh                    # NEW: start a server, wait, export the test variables (section 9)
-    apache/Dockerfile, apache/dav.conf, apache/entrypoint.sh
-    nginx/Dockerfile, nginx/dav.conf, nginx/entrypoint.sh
+    apache/Dockerfile, apache/httpd.conf, apache/entrypoint.sh
+    nginx/Dockerfile, nginx/nginx.conf, nginx/entrypoint.sh
     nextcloud/IMAGE, nextcloud/setup.sh  # image tag and digest; occ commands after install
 .github/workflows/ci.yml                 # job webdav-compat (matrix) replaces webdav-rclone (section 10)
 docs/webdav.md                           # compatibility table (section 11.2)
 docs/manual-tests/webdav-compat.md       # NEW
 ```
 
-No new layer, no new package dependency, no change to `RemoteStorage` or `testRemoteStorage` (WC8.2).
+No new layer, no new package dependency, no change to `RemoteStorage`. `testRemoteStorage` gains one step, for a finding on nginx (section 13, F3; WC8.2).
 
 ## 2. Interface change
 
-None. `RemoteStorage`, `StorageException` and `testRemoteStorage` stay as they are. The fixes are inside `WebDavStorage` and `DavHttp`.
+`RemoteStorage` and `StorageException` stay as they are. `ConnectionStep` gains `listShowsNew` between `createFolder` and `writeFile`, with the fixed message `hiddenNamesMessage` (F3). No code switches on `ConnectionStep` yet (`remotes-ui` will), so adding a value breaks nothing. The other fixes are inside `WebDavStorage`, `DavHttp` and `mapStatus`.
 
 ## 3. Choices
 
@@ -86,6 +90,8 @@ Rule, applied after the existing exact match fails:
 
 The decision is taken only if task 2 shows a CI server answering with a name other than the one sent. Otherwise this section records that it was not needed and the Unicode form row of the table says "kept as sent" for every server.
 
+**Outcome: not taken.** Nextcloud 35 does store names in NFC, but it builds every `href` from the request path and adds the stored child names. So `stat` of `cafe\u0301.sav` answers with the NFD `href` that was sent, and a `Depth: 1` listing of an NFD folder answers with the NFD folder path and NFC child names (checked with `curl`, section 13). The exact match already works; only the listed child names differ, which no client rule can hide. `ServerProfile.storesNamesAsNfc` records it for the tests, and the table documents it.
+
 What stays a limit even with D2: `list` returns the stored name, so a `pull` from Nextcloud writes `café.sav` in NFC even when the pushing device had NFD. Games on Linux and Android rarely write NFD names. The table says so (WC3.2).
 
 ### 3.3 Decision D3: `rename` checks the destination first
@@ -118,31 +124,36 @@ The fake server can drop a connection after N bytes; a real server cannot be tol
 
 ### 3.9 Decision D9: large files per server
 
-The large test needs time and disk. rclone, Apache and nginx write the file to the runner's disk; Nextcloud writes a `.part` file and then moves it, through PHP. The test runs 2.5 GiB everywhere. If the Nextcloud entry goes over the 30-minute budget (WC8.4), it runs with 1.1 GiB instead: the point of a large file on these servers is the body-size limits, and the defaults that matter (Apache `LimitRequestBody` and the Nextcloud image's `APACHE_BODY_LIMIT`) are 1 GiB. The 4 GiB + 1 arithmetic stays proven by the discarding fake server.
+The large test needs time and disk. rclone, Apache and nginx write the file to the runner's disk; Nextcloud writes a `.part` file and then moves it, through PHP. **Outcome:** 2.5 GiB everywhere; the whole Nextcloud entry took 5 minutes on the runner (section 13), so the fallback below was not needed. If the Nextcloud entry goes over the 30-minute budget (WC8.4), it runs with 1.1 GiB instead: the point of a large file on these servers is the body-size limits, and the defaults that matter (Apache `LimitRequestBody` and the Nextcloud image's `APACHE_BODY_LIMIT`) are 1 GiB. The 4 GiB + 1 arithmetic stays proven by the discarding fake server.
 
 ## 4. Expected differences
 
-What each server is expected to answer, from its documentation or source. "known" was seen in the `webdav-remote` runs, "docs" is documented, "guess" is to be confirmed. Task 2 replaces every "guess" with the captured answer and writes the result into section 13 before any fix is made.
+What each server was expected to answer, from its documentation or source, and what the capture of task 2 showed. "known" was seen in the `webdav-remote` runs, "docs" is documented, "guess" was to be confirmed. The right side of each cell is the captured answer (`test/fixtures/webdav/answers/<server>/summary.json`); a **bold** cell was not what was expected.
 
-| Behavior | rclone | Apache `mod_dav_fs` | nginx `dav` + `dav-ext` | Nextcloud | Client today |
+| Behavior | rclone 1.68.2 | Apache 2.4.72 `mod_dav_fs` | nginx 1.22.1 `dav` + `dav-ext` 3.0.0 | Nextcloud 35.0.4 | Client |
 |---|---|---|---|---|---|
-| `href` form | path, encoded (known) | path, encoded (guess) | path, encoded (guess) | path, encoded except `( ) : @` and some others (guess, Sabre `encodePath`) | decoded by segments (WD5.3) |
-| Folder `href` | trailing `/` (known) | trailing `/` (guess) | trailing `/` (guess) | trailing `/` (guess) | trailing empty segment ignored |
-| `PROPFIND` on a folder without `/` | 207 (known) | 207 or 301 to `…/` (guess, `mod_dir`) | 207 or 301 (guess) | 207 (guess) | 301 with slash followed once (D4 makes it robust) |
-| `MKCOL` on an existing folder | 201 (known) | 405 (docs, RFC 4918) | 405 (guess) | 405 (guess) | `stat` first (WD6.1) |
-| `MKCOL` without `/` | accepted (known) | accepted (guess) | 409 (guess) | accepted (guess) | always sends `/` |
-| `MOVE` onto existing, `Overwrite: F` | 412 (guess) | 412 (docs) | 412 (guess) | 412 (guess) | 412 mapped; D3 checks first |
-| `DELETE` folder without `/` | 204 (known) | 204 (guess) | 409 (guess) | 204 (guess) | 409 retried with `/`; slash redirect followed |
-| `getcontentlength` on folders | absent (guess) | absent (guess) | absent (guess) | absent (guess) | folder size is null |
-| `getcontentlength` on files | present (known) | present (guess) | present (guess) | present (guess) | `HEAD` fallback |
-| Partial file after a cut `PUT` | possible (guess) | none, writes a temp file (guess) | none, temp file then rename (docs) | none, `.part` file (docs) | not cleaned up after a network error (WD7.5) |
-| Chunked `PUT` | accepted (guess) | accepted (guess) | accepted (docs, since 1.3.9) | may store an empty or short file (guess) | never sent |
-| Default upload limit | none (known) | 1 GiB, `LimitRequestBody` (docs, since 2.4.54) | 1 MiB, `client_max_body_size` (docs) | 1 GiB, image `APACHE_BODY_LIMIT` (docs) | 413 mapped to "no space or too big" |
-| Unicode form of names | as sent (known) | as sent (guess) | as sent (guess) | NFC (guess, see D2) | never normalizes (WD3.6) |
-| Names refused | none seen (known) | none (guess) | none (guess) | `.htaccess` and configured forbidden names (guess) | generic 4xx message (WC3.11) |
-| Absolute URLs in answers | no (known) | `Location` only (guess) | `Location` only (guess) | none (guess) | absolute `href` accepted |
+| `href` form | path, encoded (known) → upper hex, `; = & + @ :` raw | path, encoded (guess) → lower hex, `( ) ' ; = & + @ :` raw | path, encoded (guess) → upper hex, `( ) ' ; = & + @ :` raw | path, encoded except `( ) : @` (guess) → as guessed, lower hex | decoded by segments (WD5.3) |
+| Folder `href` | trailing `/` (known) → yes | trailing `/` (guess) → yes | trailing `/` (guess) → yes | trailing `/` (guess) → yes | trailing empty segment ignored |
+| `PROPFIND` on a folder without `/` | 207 (known) → 207 | 207 or 301 (guess) → 301, `Location` lower hex and `( )` raw | 207 or 301 (guess) → 207 | 207 (guess) → 207 | D4 |
+| `MKCOL` on an existing folder | 201 (known) → 201 | 405 (docs) → 405 | 405 (guess) → 405 | 405 (guess) → 405 | `stat` first (WD6.1) |
+| `MKCOL` without `/` | accepted (known) → 201 | accepted (guess) → 201 | 409 (guess) → 409 | accepted (guess) → 201 | always sends `/` |
+| `MKCOL` with a missing parent | — → 409 | — → 409 | — → 409 | — → 409 | 409 mapped |
+| `PUT` with a missing parent | — → 409 | — → 409 | — → **500** | — → **404** | F1 for the 500; 404 is already `StorageNotFound` |
+| `MOVE` onto existing, `Overwrite: F` | 412 (guess) → 412, target kept | 412 (docs) → 412 | 412 (guess) → 412 | 412 (guess) → 412 | 412 mapped; D3 checks first |
+| `MOVE` of a folder without `/` | — → 201 | — → 301 | — → 400 | — → 201 | always sends `/` |
+| `DELETE` folder without `/` | 204 (known) → 204 | 204 (guess) → **301** with `/` | 409 (guess) → 409 | 204 (guess) → 204 | 409 retried with `/`; slash redirect followed (D4) |
+| `GET` on a folder | — → 405 | — → 301 | — → 301 | — → 200 | never sent |
+| `getcontentlength` on folders | absent (guess) → absent | absent (guess) → in a 404 `propstat` | absent (guess) → absent | absent (guess) → absent | folder size is null |
+| `getcontentlength` on files | present (known) → present | present (guess) → present | present (guess) → present | present (guess) → present | `HEAD` fallback unused |
+| Partial file after a cut `PUT` | possible (guess) → **kept, 15.9 MiB of 32 MiB** | none (guess) → none | none (docs) → none | none (docs) → none | not cleaned up after a network error (WD7.5) |
+| Chunked `PUT` | accepted (guess) → 201, right size | accepted (guess) → 201, right size | accepted (docs) → 201, right size | may store a short file (guess) → **201, right size** | never sent |
+| Default upload limit | none (known) | 1 GiB (docs) | 1 MiB (docs) | 1 GiB, `APACHE_BODY_LIMIT` (docs) | 413 mapped to "no space or too big" |
+| Unicode form of names | as sent (known) → as sent | as sent (guess) → as sent | as sent (guess) → as sent | NFC (guess) → NFC in child names, request path echoed | D2 not needed |
+| Names refused | none (known) → none | none (guess) → none | none (guess) → none | `.htaccess` and configured names (guess) → **`*.part`: 400** | F2 |
+| Dot names in a `Depth: 1` listing | — → listed | — → listed | — → **left out** | — → listed | F3 |
+| Absolute URLs in answers | no (known) → no | `Location` only (guess) → `Location` only | `Location` only (guess) → `Location` only | none (guess) → none | |
 
-The upload limits are not client bugs; the CI configurations raise them (section 9) and the table tells users which setting to change (WC1.7).
+The upload limits are not client bugs; the CI configurations raise them (section 9) and the table in `docs/webdav.md` tells users which setting to change (WC1.7).
 
 ## 5. Client fixes
 
@@ -152,10 +163,13 @@ Each fix has a switch in `FakeWebDavServer` that mimics the server and a test in
 |---|---|---|
 | D3 destination check | `ignoreOverwrite`: `MOVE` replaces an existing destination even with `Overwrite: F` | rename onto an existing file and an existing folder throws `StorageAlreadyExists`, the destination is unchanged, and no `MOVE` was recorded |
 | D4 slash redirect | `slashRedirectEncoding(lowerHex \| keepReserved)`: the 301 `Location` is encoded in another style | `stat` and `delete` of folders with awkward names follow the redirect once |
-| D2 positional self (if taken) | `normalizeNames(map)`: stores and lists names through a fixed map (for example `e\u0301` to `é`), since the fake has no Unicode library | `stat` and `list` of an NFD path work; `list` returns the NFC name; a rewritten base path still throws (WD5.5) |
-| Found in task 2 | one switch per finding | one test per finding |
+| D2 positional self | not taken (section 3.2), so no switch | |
+| D4 slash redirect | `apacheSlashRedirects`: a request for a folder without `/` gets a 301 whose `Location` is encoded as Apache writes it (lower-case hex, `( ) ' & ; = @ : +` raw) | `stat`, `rename` and `delete` of folders with every awkward name follow the redirect; the whole contract passes with the switch on; a redirect to another folder still fails |
+| F1 `PUT` 500 with a missing folder | `put500WhenParentMissing` | `upload` into a missing folder throws `StorageNotFound`; a 500 with the folder there stays `StorageNetworkError`; a missing base path names the base path; the whole contract passes with the switch on |
+| F2 refused names | `refuseNamesEndingWith('.part')` | `upload`, `createFolder` and `rename` to such a name throw `StorageOtherError` with `nameRefusedMessage` |
+| F3 dot names left out | `hideDotNames` | `testRemoteStorage` stops at `listShowsNew` with `hiddenNamesMessage` and leaves nothing behind |
 
-Section 13 lists every finding of task 2 with the fix or the reason there is none.
+The `D4` row's switch replaces the `slashRedirectEncoding` switch that was planned: one switch that copies the captured Apache encoding is closer to a real server than two synthetic styles. With the fixes removed from `lib/` (checked by stashing them), the tests that check a fix failed: D3 2, D4 1, F1 3 (including the contract with the nginx-style switch), F2 1. The F3 test was written with its fix; without the new step `testRemoteStorage` passes and the test fails. The other tests in the file pin behavior that already held. Section 13 lists every finding with the fix or the reason there is none.
 
 ## 6. Captured answers (`tool/webdav_capture.dart`)
 
@@ -165,9 +179,9 @@ The tool takes the same environment variables as the server test (section 7.1), 
 
 | Case | Request | Saved |
 |---|---|---|
-| `list` | `PROPFIND` `Depth: 1` on a folder with a file, a subfolder, an awkward-name file, an empty file and an NFD-name file | status, body |
+| `list` | `PROPFIND` `Depth: 1` on a folder with a file, a subfolder `dir (1) é`, an awkward-name file, an empty file, an NFD-name file, an emoji name, `game.part` and `.hidden.sav` (`captureFiles` in the tool) | status, body; the `PUT` status of each file (`put-layout`) |
 | `stat-folder-slash`, `stat-folder-noslash` | `PROPFIND` `Depth: 0` on the subfolder with and without `/` | status, `Location`, body |
-| `stat-file`, `stat-missing` | `PROPFIND` `Depth: 0` | status, body |
+| `stat-file`, `stat-nfd-file`, `stat-missing` | `PROPFIND` `Depth: 0` | status, body |
 | `mkcol-exists`, `mkcol-noslash`, `mkcol-noparent` | `MKCOL` | status |
 | `move-exists-file`, `move-exists-folder` | `MOVE`, `Overwrite: F`, onto an existing target | status, whether the target changed |
 | `move-folder-noslash` | `MOVE` of a folder without `/` on both URLs | status |
@@ -178,15 +192,15 @@ The tool takes the same environment variables as the server test (section 7.1), 
 | `head-file` | `HEAD` | status, `Content-Length` |
 | `options` | `OPTIONS` on the base path | status, `DAV`, `Allow` |
 
-It also saves `summary.json` (case to status and the notes above) and the server version the start script printed.
+It also saves `summary.json` (case to status and the notes above), the `Server` header, and the version that `start.sh` exported as `WEBDAV_TEST_SERVER_VERSION`. `CAPTURE_TRACE=1` prints each request (redacted) to stderr.
 
 ### 6.2 Redaction
 
-Before writing, the tool replaces the origin with `{origin}`, the base path with `{base}`, the folder name with `{cap}`, and the user name with `{user}`. It writes no request headers at all, so no `Authorization`. Dates stay as they are (their format is what the parser test needs). `webdav_answers_test.dart` scans every saved file for `Authorization`, `Basic `, the CI ports and `127.0.0.1` and fails if it finds one (WC7.2).
+Before writing, the tool replaces the origin with `{origin}`, the path of the server URL with `{root}` (which also removes a user ID in a Nextcloud path), and the folder name with `{cap}`. `{root}` is replaced only where a path starts (a `Location`, after `>` in an `href`, after `{origin}`): the first version replaced `/dav` inside Apache's property namespace `http://apache.org/dav/props/`. It writes no request headers at all, so no `Authorization`. Dates stay as they are (their format is what the parser test needs). `webdav_answers_test.dart` scans every saved file for `Authorization`, `Basic `, the CI ports and `127.0.0.1` and fails if it finds one (WC7.2).
 
 ### 6.3 Parser test
 
-For each server folder, `webdav_answers_test.dart` substitutes the placeholders back with a fixed test origin and runs `parseMultiStatus` and the self and child rules of `list` and `stat` (moved into a small function if they are not already reachable), and checks the expected entries: names, types, sizes of files, null folder sizes. This runs in the `check` job without any server.
+For each server folder, `webdav_answers_test.dart` starts the fake server, substitutes the placeholders with its origin, prefix and a folder `cap`, and serves the captured body through the existing `propfindBody` switch. The real `WebDavStorage.list` and `stat` read it, so no code had to move out of `webdav_storage.dart`. The test checks the expected entries (names after the server profile, types, file sizes, null folder sizes, dates present), `stat` of a file, a folder and the NFD name, the summary's cases, and the secret scan. A server whose URL has no path (rclone) has no `{root}`; the fake then runs with an empty prefix. It runs in `check`, and in each `webdav-compat` entry on the fresh capture.
 
 ## 7. Server test (`webdav_server_test.dart`)
 
@@ -207,22 +221,32 @@ As today, the file skips when `WEBDAV_TEST_URL` is unset and fails when it is se
 
 ```dart
 final class ServerProfile {
-  const ServerProfile({this.storesNamesAsNfc = false, this.reason = ''});
-  final bool storesNamesAsNfc;   // WC3.2
-  final String reason;           // the same words as the compatibility table row
+  final bool storesNamesAsNfc;            // Nextcloud: listings show NFC (WC3.2)
+  final List<String> refusedNameEndings;  // Nextcloud: '.part' (F2)
+  final bool hidesDotNames;               // nginx dav-ext (F3)
+  bool refuses(String name);
+  String? listedName(String name);        // null when the listing leaves it out
 }
-const Map<String, ServerProfile> serverProfiles = <String, ServerProfile>{ /* filled by task 2 */ };
+const Map<String, ServerProfile> serverProfiles = {
+  'rclone': ServerProfile(), 'apache': ServerProfile(),
+  'nginx': ServerProfile(hidesDotNames: true),
+  'nextcloud': ServerProfile(storesNamesAsNfc: true, refusedNameEndings: ['.part']),
+};
 ```
+
+Each field's doc comment holds the reason, in the same words as the table in `docs/webdav.md`. `listedName` maps only `e` + U+0301 to `é`, which is the only NFD sequence the tests use; the test code has no Unicode library either.
 
 An unknown server name gets the default profile, so a manual run expects the strictest behavior. A field is added only for a difference the client cannot hide and that the table documents (WC2.3).
 
 ### 7.3 Groups
 
 1. `remoteStorageContract` on fresh base folders.
-2. `testRemoteStorage` passes, leaves nothing.
+2. `testRemoteStorage` passes, leaves nothing; on a server that hides dot names it stops at `listShowsNew`, still leaving nothing.
 3. Awkward names at every level (the existing list plus `cafe\u0301`), with the expected listed name from the profile.
 4. Remote layout: `.partial-2025-01-15_08-00-00_laptop/` with two files and a subfolder, renamed to the snapshot name, listed, sizes checked, deleted; `.save-sync-test-<hex>` folder created and deleted (WC3.10).
 5. D3 on a real server: rename onto an existing file and folder is refused, target unchanged.
+5a. F1: an upload into a missing folder is `StorageNotFound`.
+5b. F2: `save.part` is refused with `nameRefusedMessage` where the profile says so, and stored elsewhere.
 6. Dropped connections through `CuttingProxy` (section 8).
 7. Legacy URL, when set.
 8. Wrong password, last (WC2.5).
@@ -242,7 +266,7 @@ final class CuttingProxy {
 
 Each accepted socket gets its own upstream socket, and bytes are piped both ways with back-pressure (`pause` when the other side's `flush` is pending). When the count passes the limit, both sockets are destroyed. Counting starts per connection; the test arms the cut, makes one storage with a fresh `HttpClient` (no pooled connection) and sends one request.
 
-The client URL points at the proxy port. For HTTPS the certificate is for `127.0.0.1`, so it validates on any port. For Nextcloud the plain HTTP trust is for the proxy origin. The proxy forwards bytes, so Nextcloud sees `Host: 127.0.0.1:<proxy port>`; its `trusted_domains` check is expected to ignore the port (to confirm in task 1). If it does not, `start.sh` adds a trusted domain for the proxy port and the test uses a fixed proxy port.
+The client URL points at the proxy port. For HTTPS the certificate is for `127.0.0.1`, so it validates on any port. For Nextcloud the plain HTTP trust is for the proxy origin. The proxy forwards bytes, so Nextcloud sees `Host: 127.0.0.1:<proxy port>`; its `trusted_domains` check ignores the port (confirmed: the cut tests pass through a proxy on a random port with only `127.0.0.1` trusted).
 
 Tests (WC4): cut a 32 MiB `PUT` after 16 MiB upstream; cut a 32 MiB `GET` after 16 MiB downstream. Both end in `StorageNetworkError` within the `putReply` and `downloadStall` limits, set to 30 s for these tests. Then a direct upload of the same path succeeds and `stat` shows 32 MiB. Whether a partial file was left after the cut is read with `stat` before the repair and printed for the table, not asserted.
 
@@ -254,25 +278,27 @@ Makes a random password, starts the server, waits up to 120 s (Nextcloud install
 
 ### 9.2 Apache (`tool/webdav-servers/apache/`)
 
-- Image: `debian:bookworm-slim@sha256:<digest>`, `apache2` and `apache2-utils`. Modules `dav`, `dav_fs`, `ssl`, `auth_basic`, `authn_file`.
+- Image: `debian:bookworm-slim@sha256:8fc2…e2c`, `apache2` and `apache2-utils` (2.4.72-1~deb12u1). The container runs as `www-data` from the start, so Apache never switches users.
+- `httpd.conf` is self-contained (no Debian `apache2.conf`): modules `mpm_event`, `authn_core`, `authn_file`, `authz_core`, `authz_user`, `auth_basic`, `dir`, `mime`, `socache_shmcb`, `ssl`, `dav`, `dav_fs`. `mod_dir` is loaded because a default install has it, and it is what sends the slash redirects of D4.
 - `Listen 127.0.0.1:8444`, TLS with `server.pem` and `server.key` mounted read-only.
-- `<Location /dav/>`: `Dav On`, `AuthType Basic`, `AuthUserFile /run/dav.htpasswd`, `Require valid-user`. `DavLockDB /var/lock/apache2/DavLock`.
+- `<Directory /srv/www/dav>`: `Dav On`, `AuthType Basic`, `AuthUserFile /tmp/dav.htpasswd`, `Require valid-user`. `DavLockDB /tmp/DavLock`.
 - `LimitRequestBody 0` (the default 1 GiB refuses large saves; WC1.7).
 - The entry point writes the password file with `htpasswd -b -m` (APR MD5). bcrypt is checked on every request and would slow 10,000 requests; this is a throwaway test server.
 
 ### 9.3 nginx (`tool/webdav-servers/nginx/`)
 
-- Image: same base, `nginx-light` and `libnginx-mod-http-dav-ext`.
+- Image: same base, `nginx-light` (1.22.1-9+deb12u12) and `libnginx-mod-http-dav-ext` (3.0.0-3), running as `www-data`, temp paths in `/tmp`.
 - `listen 127.0.0.1:8445 ssl`, same certificate.
 - `location /dav/`: `root /srv`, `dav_methods PUT DELETE MKCOL COPY MOVE`, `dav_ext_methods PROPFIND OPTIONS`, `create_full_put_path off` (on would make a `PUT` into a missing folder succeed and break the contract test "upload into a missing folder throws `StorageNotFound`"), `dav_access user:rw`, `client_max_body_size 0` (default 1 MiB; WC1.7), `client_body_temp_path /srv/.tmp` on the same file system, `auth_basic` with a file written by `openssl passwd -apr1`.
 - `/srv/.tmp` is outside `/srv/dav/`, so it never shows in a listing.
 
 ### 9.4 Nextcloud (`tool/webdav-servers/nextcloud/`)
 
-- `IMAGE` holds `nextcloud:<major>-apache@sha256:<digest>`, chosen in task 1 as the newest major at that time.
+- `IMAGE` holds `nextcloud:35.0.4-apache@sha256:8c1f…cfe1`, the newest release when task 1 ran.
 - Environment: `SQLITE_DATABASE=nextcloud`, `NEXTCLOUD_ADMIN_USER=test`, `NEXTCLOUD_ADMIN_PASSWORD=<random>`, `NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1`, `APACHE_BODY_LIMIT=0` (default 1 GiB; WC1.7).
 - `setup.sh`, after `occ status` says installed: `occ config:system:set auth.bruteforce.protection.enabled --type=boolean --value=false` (WC2.5), and `occ app:disable` for apps that only slow the first requests (`firstrunwizard`, `dashboard`, and others listed in the file).
-- The random password is hex; if the image's password policy refuses it, the script adds characters the policy wants. The policy's breached-password check calls an outside service; the script turns it off so the setup does not depend on it.
+- The random password is 32 hex digits. The install accepted it on the runner; the password policy app needed no change.
+- The install takes about 40 seconds on the runner; `start.sh` waits up to 300 s for `occ status` to say installed, then up to 120 s for a 207.
 
 ## 10. CI job
 
@@ -299,7 +325,7 @@ webdav-compat:
       if: always()
       run: |
         dart run tool/webdav_capture.dart --out "$RUNNER_TEMP/answers/${{ matrix.server }}"
-        diff -ru test/fixtures/webdav/answers/${{ matrix.server }} "$RUNNER_TEMP/answers/${{ matrix.server }}" || true
+        diff -ru -I getlastmodified test/fixtures/webdav/answers/${{ matrix.server }} "$RUNNER_TEMP/answers/${{ matrix.server }}" || true
         WEBDAV_ANSWERS_DIR="$RUNNER_TEMP/answers" flutter test test/adapters/webdav_answers_test.dart
     - uses: actions/upload-artifact@v4
       if: always()
@@ -317,18 +343,9 @@ webdav-compat:
 
 The sentence "Nextcloud, ownCloud, Apache `mod_dav`, nginx `dav-ext` and Synology are covered by the `webdav-compat` spec; until then their behavior is not confirmed" is replaced by the table. A section per server gives the URL form and the settings to change. Nextcloud's section covers `remote.php/dav/files/<user-id>/` and the legacy `remote.php/webdav/`, finding the user ID (Settings > Personal info, or the WebDAV address shown under Files settings), and app passwords for accounts with two-factor login.
 
-### 11.2 Table shape
+### 11.2 Tables
 
-| Server | Version | Tested | Server URL | Settings to change | Differences and how the app handles them |
-|---|---|---|---|---|---|
-| rclone serve webdav | 1.68.2 | CI | `https://host:port/` | none | answers 201 to `MKCOL` of an existing folder: the app checks first |
-| Apache httpd `mod_dav_fs` | from task 1 | CI | `https://host/<location>/` | `LimitRequestBody 0` (default 1 GiB) | from task 2 |
-| nginx `dav` + `dav-ext` | from task 1 | CI | `https://host/<location>/` | `client_max_body_size 0` (default 1 MiB), `create_full_put_path off`, `dav-ext` module for `PROPFIND` | from task 2 |
-| Nextcloud | from task 1 | CI (plain HTTP) | `https://host/remote.php/dav/files/<user-id>/` | upload limits of the web server (`APACHE_BODY_LIMIT` in the Docker image) | from task 2 |
-| ownCloud | — | by hand | `https://host/remote.php/dav/files/<user>/` | — | not checked yet |
-| Synology DSM | — | by hand | `https://host:5006/<shared folder>/` | WebDAV Server package, HTTPS port | not checked yet |
-
-A second table holds the observations of WC6.4 per server.
+`docs/webdav.md`, "Server compatibility", holds the server table (version, tested in CI or by hand, URL form, settings to change, result) and the differences table (one row per behavior of section 4, one column per CI server, and what the app does). The values are those of section 13.
 
 ### 11.3 `docs/manual-tests/webdav-compat.md`
 
@@ -345,15 +362,52 @@ For a self-signed server, set `WEBDAV_TEST_CA` to its certificate instead of `WE
 
 ## 12. Open points and risks
 
-1. **Everything in section 4 marked "guess"** is unconfirmed until task 2. The fixes D2 and the WC3.11 message depend on it.
-2. **No containers in the authoring sandbox.** Docker is not available there, so tasks 1, 2 and 6 run only on the runner. Task 1 checks the images and the start script on the first CI run before the tests are written against them.
-3. **Nextcloud start time.** First start installs the database, which can take a minute or more on the runner. The 120 s wait in `start.sh` may need raising.
-4. **Nextcloud and `.part` names.** Nextcloud treats names ending in `.part` specially. Snapshot files keep the game's names, so a save file named `*.part` might be refused or hidden. Task 2 adds such a name to the capture; the answer goes into the table.
-5. **`putReply`**, open from webdav-remote design 11 point 4, is measured on every CI server (WC5.2). Synology stays unmeasured until someone runs the manual steps.
-6. **500 as transient**, open from webdav-remote design 7.1, is kept unless a run shows a permanent 500 (WC3.12).
-7. **Reverse proxies.** No CI server runs behind one. The WD5.5 error stays the only handling, as webdav-remote design 6.1 decided; no per-product rule is added (D6).
-8. **The Debian packages** inside the pinned base image can change only when the digest changes, which is a commit. The versions the job prints go into the table.
+1. **nginx with `dav-ext` is not usable** (F3). The client cannot see names that the server leaves out of a listing, so the only safe answer is a failing "Test connection". A `pull` from such a server would not see a dot file in a snapshot, and the exact copy (R5.8) would delete it locally, with the local backup (R5.7) as the only copy. `push` and `pull` should keep relying on "Test connection" having passed; a check in `pull` itself is a decision for that spec.
+2. **Docker in the authoring sandbox.** Not available. Apache, nginx and Nextcloud ran there from the same Debian packages and the same Nextcloud image, unpacked with `crane export` into a `chroot`, as an unprivileged user, with the configurations of this spec. The Dockerfiles, `start.sh` and the CI job themselves ran only on the runner, and passed on their first run.
+3. **Nextcloud and `.part` names** (F2). A game that writes `*.part` files cannot push to Nextcloud. The message says the server refused the name. Whether `push` should check names before it uploads is for the `push` spec.
+4. **`putReply`** (10 minutes) is kept: the longest time after the last byte of a 2.5 GiB `PUT` was 23 seconds (Nextcloud in the sandbox), under a quarter of the limit (WC5.2). Synology stays unmeasured until someone runs the manual steps.
+5. **500 as transient** is kept. nginx answers 500 for a permanent condition (a `PUT` into a missing folder); F1 handles that case with a check instead of removing 500 from the list (WC3.12). No other permanent 500 was seen.
+6. **Reverse proxies.** No CI server runs behind one. The WD5.5 error stays the only handling, as webdav-remote design 6.1 decided; no per-product rule is added (D6).
+7. **The Debian packages** inside the pinned base image change only when the digest changes, which is a commit. `apt-get update` in the Dockerfile still fetches the current bookworm packages, so a security update can change a patch version between runs; the job prints the version.
+8. **ownCloud and Synology** are not checked yet (WC6.2).
 
 ## 13. Results of the build
 
-Filled in by tasks 2 and 8: the confirmed answers of section 4, every finding with its fix, the measured `putReply` times, the large-file results per server, and the CI run that passed.
+### 13.1 Findings
+
+| ID | Server | What happened | Fix |
+|---|---|---|---|
+| D4 | Apache | A folder addressed without `/` gets a 301 whose `Location` has lower-case hex and `( )` raw (`dir%20(1)%20%c3%a9/`). The client compared the raw string with its own encoding (`dir%20%281%29%20%C3%A9`), so `stat`, `rename` and `delete` of such a folder failed with "The server moved this address". | Compare by origin and decoded segments (`webdav_http.dart`). |
+| F1 | nginx | A `PUT` into a missing folder answers 500. 500 is transient, so the contract test "upload into a missing folder throws `StorageNotFound`" failed, and the sync engine would retry it. | After a 500 to a `PUT`, one `PROPFIND` `Depth: 0` on the parent (5 s limit). Missing: `StorageNotFound` (or the base path message). Otherwise, or when the check fails: the transient error. |
+| F2 | Nextcloud | A `PUT` of `game.part` answers 400 with `".part" is a forbidden file type`. The message was "The server refused the request (HTTP 400)". | A 400 to `PUT`, `MKCOL` or `MOVE` maps to `nameRefusedMessage`: "The server does not accept this file or folder name. Rename it, or check the server's rules for names." The app's requests are well formed, so a 400 to these methods is about the name. |
+| F3 | nginx | `dav-ext` leaves names that start with `.` out of `Depth: 1` listings (`.partial-…` folders and `.hidden.sav`), while `Depth: 0` and `GET` find them. Found by the awkward-names test (`.hidden`). | No client fix is possible. `testRemoteStorage` gains the step `listShowsNew`: after creating `.save-sync-test-<hex>`, it lists the base path and fails with `hiddenNamesMessage` when the folder is missing. "Test connection" on nginx `dav-ext` now fails at that step. |
+| D2 | Nextcloud | Names are stored in NFC, but `href`s echo the request path. | Not needed (section 3.2). Listed child names are NFC; documented. |
+| — | rclone | Keeps the part of a cut `PUT` that arrived (15.9 of 32 MiB). | None needed: WD7.5 leaves cleanup after a network error to the caller, and a repeated `PUT` replaces the file (tested). |
+| — | all | `Overwrite: F` was honored everywhere. | D3 is kept as the second line of defense for servers outside CI. |
+
+The change to `testRemoteStorage` (WC8.2, WD12.2): server nginx `dav-ext`, new step `listShowsNew` between `createFolder` and `writeFile`.
+
+### 13.2 Measurements
+
+Large-file test, 2.5 GiB up and down (`webdav_large_test.dart`). "After the last byte" is the time from handing over the last chunk to the end of `upload`, which includes the reply to the `PUT` and the size check.
+
+| Server | Where | Up | After the last byte | Down | Peak memory growth up / down |
+|---|---|---|---|---|---|
+| rclone 1.68.2 | runner | 35 s | 69 ms | 63 s | 23 / 12 MiB |
+| Apache 2.4.72 | runner | 25 s | 60 ms | 50 s | 20 / 12 MiB |
+| nginx 1.22.1 | runner | 48 s | 94 ms | 101 s | 26 / 8 MiB |
+| Nextcloud 35.0.4 | runner | 16 s | 2.4 s | 4 s | 16 / 82 MiB |
+| rclone | sandbox | 32 s | 74 ms | 83 s | 20 / 15 MiB |
+| Apache | sandbox | 33 s | 81 ms | 66 s | 21 / 13 MiB |
+| nginx | sandbox | 33 s | 74 ms | 82 s | 20 / 14 MiB |
+| Nextcloud | sandbox | 41 s | 23 s | 3 s | 16 / 67 MiB |
+
+Downloads over TLS (rclone, Apache, nginx) took 12 to 28 times as long as the plain HTTP download from Nextcloud, on the runner and in the sandbox, while uploads over TLS were not slow. The cause is probably TLS reading on the client side, since three different servers show it; it was not investigated further. It is not a compatibility problem; it is noted for the sync engine's progress estimates.
+
+Cut connections (WC4): every server ended the cut `PUT` and `GET` with `StorageNetworkError` within a few seconds, and the repair upload worked everywhere.
+
+### 13.3 Runs
+
+- Authoring sandbox (Flutter 3.50.4, servers in a `chroot`, section 12 point 2): `webdav_server_test.dart` passes against all four servers (30 tests and 1 skip on rclone, Apache and nginx; 31 on Nextcloud with the legacy URL); `webdav_large_test.dart` passes against all four; the whole `flutter test` passes (1559 tests), with `dart format` and `flutter analyze --fatal-infos` clean.
+- GitHub Actions, commit 91d9bc5: every job of `ci.yml` passed, including the four `webdav-compat` entries on their first run (rclone 6 min, Apache 6 min, nginx 9 min, Nextcloud 5 min), and `android-instrumented.yml` passed. The capture diff showed only a different order of entries in Apache's listing, which the parser does not depend on (D7).
+- The earlier run on the spec commit had one failure, the Android debug build (Robolectric jar transform), unrelated to this spec; it passed on the next commit without a change.
