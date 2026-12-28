@@ -115,6 +115,19 @@ void main() {
       expect(h.server.requestsOf('DELETE'), isEmpty);
     });
 
+    test('a failed folder check before cleanup deletes nothing', () async {
+      h.server.makeDir(['b', 'f.sav']);
+      h.server.putFile(['b', 'f.sav', 'keep'], <int>[1, 2, 3]);
+      h.server.forceStatus('PROPFIND', 503);
+      await expectLater(
+        s.upload(f, chunks(pattern(100000)), length: 300000),
+        throwsA(isA<StorageOtherError>()),
+      );
+      expect(h.server.requestsOf('PROPFIND'), hasLength(1));
+      expect(h.server.requestsOf('DELETE'), isEmpty);
+      expect(h.server.fileBytes(['b', 'f.sav', 'keep']), <int>[1, 2, 3]);
+    });
+
     test(
       'cancel in the middle removes a partial file the server kept',
       () async {

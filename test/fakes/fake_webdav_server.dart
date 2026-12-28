@@ -87,7 +87,9 @@ class FakeWebDavServer {
   final HttpServer _server;
   final String prefix;
   final String username;
-  final String password;
+
+  /// Tests may change it to model a password change on the server.
+  String password;
 
   int get port => _server.port;
 

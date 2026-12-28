@@ -127,10 +127,13 @@ final class WebDavStorage implements RemoteStorage {
     for (final DavFailedEntry f in ms.failed) {
       if (!_sameSegments(f.segments, self)) continue;
       if (f.status == 404) throw _NotThere();
+      // The request itself was accepted, so the password is right: a 401
+      // here means this account may not see the resource (forbidden).
+      final int mapped = f.status == 401 ? 403 : f.status;
       throw await _http.fail(
         'PROPFIND',
         f.status,
-        mapStatus(f.status, 'PROPFIND', isRoot: path.isRoot),
+        mapStatus(mapped, 'PROPFIND', isRoot: path.isRoot),
       );
     }
     return ms;
@@ -318,13 +321,14 @@ final class WebDavStorage implements RemoteStorage {
 
   /// Best-effort DELETE of a file that an upload left incomplete (WD7.5).
   ///
-  /// A PUT never turns a folder into a file, so a folder at [path] was there
-  /// before and is left alone. Unless [knownFile], one `PROPFIND` `Depth: 0`
-  /// looks for such a folder first. Any other answer, including "missing"
-  /// and an error, still sends the DELETE: the server may write the partial
-  /// file only after it notices the aborted upload.
+  /// Unless [knownFile], one `PROPFIND` `Depth: 0` checks the path first. A
+  /// file is deleted. "Missing" is deleted too, because a server may write
+  /// the partial file only after it notices the aborted upload, and a folder
+  /// that was there before is never missing. A folder is left alone, because
+  /// a PUT cannot have made it. When the check fails, the type is unknown
+  /// and nothing is deleted: a DELETE could remove a whole folder.
   Future<void> _removeIncomplete(RelPath path, {bool knownFile = false}) async {
-    if (!knownFile && await _isFolder(path)) return;
+    if (!knownFile && !await _mayHoldPartialFile(path)) return;
     try {
       final DavResponse r = await _http.send(
         'DELETE',
@@ -337,21 +341,27 @@ final class WebDavStorage implements RemoteStorage {
     }
   }
 
-  Future<bool> _isFolder(RelPath path) async {
+  /// True when [path] is a file or missing; false for a folder or when the
+  /// check fails.
+  Future<bool> _mayHoldPartialFile(RelPath path) async {
+    final MultiStatus ms;
     try {
-      final MultiStatus ms = await _propfind(
+      ms = await _propfind(
         path,
         '0',
         collection: false,
         replyTimeout: _http.limits.cleanup,
       );
-      final List<String> self = _requestSegments(path);
-      return ms.entries.any(
-        (DavEntry e) => _sameSegments(e.segments, self) && e.isDirectory,
-      );
+    } on _NotThere {
+      return true;
     } catch (_) {
       return false;
     }
+    final List<String> self = _requestSegments(path);
+    for (final DavEntry e in ms.entries) {
+      if (_sameSegments(e.segments, self)) return !e.isDirectory;
+    }
+    return false;
   }
 
   /// A write failure may hide a 401, 403 or 404 that the server sent before

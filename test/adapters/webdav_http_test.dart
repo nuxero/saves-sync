@@ -196,6 +196,50 @@ void main() {
       },
     );
 
+    test(
+      'a 401 inside a 207 is forbidden: the password was accepted',
+      () async {
+        // A 207 is only sent for a request whose credentials were accepted,
+        // so the cached password is right and is kept.
+        final WebDavStorage s = h.make(base: 'b');
+        h.server.putFile(['b', 'x'], <int>[1]);
+        h.server.propfindBody =
+            '<?xml version="1.0"?><D:multistatus xmlns:D="DAV:">'
+            '<D:response><D:href>/dav/b/x</D:href>'
+            '<D:status>HTTP/1.1 401 Unauthorized</D:status></D:response>'
+            '</D:multistatus>';
+        await expectLater(
+          s.stat(RelPath(['x'])),
+          throwsA(
+            isA<StorageAuthFailed>().having(
+              (e) => e.reason,
+              'reason',
+              AuthFailedReason.forbidden,
+            ),
+          ),
+        );
+        h.server.propfindBody = null;
+        expect(await s.stat(RelPath(['x'])), isNotNull);
+
+        // A password changed on the server afterwards: the old one gets a
+        // real 401, which clears the cache, and the next call reads the new
+        // saved password.
+        h.server.password = 'new-pw';
+        await h.secrets.writePassword('r1', 'new-pw');
+        await expectLater(
+          s.stat(RelPath(['x'])),
+          throwsA(
+            isA<StorageAuthFailed>().having(
+              (e) => e.reason,
+              'reason',
+              AuthFailedReason.credentials,
+            ),
+          ),
+        );
+        expect(await s.stat(RelPath(['x'])), isNotNull);
+      },
+    );
+
     test('a user name with ":" is refused when the storage is made', () {
       final EndpointValid e =
           parseWebDavEndpoint(h.server.url, 'b') as EndpointValid;
