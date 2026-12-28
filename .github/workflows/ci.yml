@@ -80,6 +80,54 @@ jobs:
           sudo apt-get update && sudo apt-get install -y dbus-x11
           dbus-run-session -- flutter test test/adapters/secret_fallback_real_test.dart
 
+  # WebDAV against a real server, with large files (spec webdav-remote,
+  # design 10.4). The `check` job runs the same contract against the in-process
+  # fake server; this job proves the fake matches `rclone serve webdav` and
+  # that memory stays flat for files above 2 GiB.
+  webdav-rclone:
+    name: WebDAV against rclone
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      # Not named RCLONE_*: rclone reads every RCLONE_* variable as a flag, and
+      # RCLONE_VERSION became `--version`.
+      WEBDAV_RCLONE_RELEASE: "1.68.2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: Start rclone serve webdav over HTTPS
+        run: |
+          curl -fsSL -o rclone.zip "https://downloads.rclone.org/v${WEBDAV_RCLONE_RELEASE}/rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64.zip"
+          unzip -q rclone.zip
+          PW="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          echo "::add-mask::$PW"
+          echo "WEBDAV_TEST_PASSWORD=$PW" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/dav"
+          nohup "./rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64/rclone" serve webdav "$RUNNER_TEMP/dav" \
+            --addr 127.0.0.1:8443 \
+            --cert test/fixtures/webdav/server.pem --key test/fixtures/webdav/server.key \
+            --user test --pass "$PW" > "$RUNNER_TEMP/rclone.log" 2>&1 &
+          for i in $(seq 1 20); do
+            curl -s -o /dev/null --cacert test/fixtures/webdav/ca.pem -u "test:$PW" -X PROPFIND -H "Depth: 0" https://127.0.0.1:8443/ && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/rclone.log"
+          exit 1
+      - name: Contract, connection test and large files
+        env:
+          WEBDAV_TEST_URL: https://127.0.0.1:8443/
+          WEBDAV_TEST_USER: test
+          RUN_LARGE: "1"
+        run: flutter test test/adapters/webdav_rclone_test.dart test/adapters/webdav_large_test.dart
+      - name: rclone log
+        if: failure()
+        run: cat "$RUNNER_TEMP/rclone.log"
+
   build-linux:
     name: Linux debug build
     needs: check

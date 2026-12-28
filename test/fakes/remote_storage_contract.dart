@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,9 +8,9 @@ import 'package:save_sync/platform/storage_exception.dart';
 
 /// Rules every [RemoteStorage] must follow. Specs `folder-access` and
 /// `webdav-remote` run this against their implementations.
-void remoteStorageContract(RemoteStorage Function() make) {
+void remoteStorageContract(FutureOr<RemoteStorage> Function() make) {
   late RemoteStorage s;
-  setUp(() => s = make());
+  setUp(() async => s = await make());
 
   Stream<List<int>> chunks(List<int> bytes, [int size = 3]) async* {
     for (int i = 0; i < bytes.length; i += size) {

@@ -2,7 +2,7 @@
 
 Save Sync copies game save folders between a Linux laptop (SteamOS-like) and an Android handheld through a WebDAV server or a storage folder such as an SSD. You push a dated snapshot from one device and pull it on the other.
 
-The project is under construction. `docs/requirements.md` is the source of truth, and the specs live in `.kiro/specs/`. So far the project foundation and folder access are in place: project setup, domain models and naming rules, local config, operation log, reading and writing folders on Linux (paths, Flatpak portal) and Android (system folder picker, kept permissions, USB drives), the storage folder remote, password storage (Android Keystore, Linux Secret Service, encrypted file fallback) and CI. There is no sync yet and the UI is a placeholder.
+The project is under construction. `docs/requirements.md` is the source of truth, and the specs live in `.kiro/specs/`. So far the project foundation and folder access are in place: project setup, domain models and naming rules, local config, operation log, reading and writing folders on Linux (paths, Flatpak portal) and Android (system folder picker, kept permissions, USB drives), the storage folder remote, the WebDAV remote (HTTPS with a trusted certificate), password storage (Android Keystore, Linux Secret Service, encrypted file fallback) and CI. There is no sync yet and the UI is a placeholder.
 
 ## Requirements to build
 
@@ -39,7 +39,7 @@ The emulator tests run in `.github/workflows/android-instrumented.yml`. Tests th
 lib/domain     models and naming rules (pure Dart, no Flutter, no dart:io)
 lib/data       local config file and operation log
 lib/platform   interfaces: FolderAccess, FolderPicker, RemoteStorage, SecretStore, and the shared connection test
-lib/adapters   implementations: Linux and Android folder access, folder pickers, the storage folder remote, password stores
+lib/adapters   implementations: Linux and Android folder access, folder pickers, the storage folder remote, the WebDAV remote (`webdav_*.dart`), password stores
 lib/ui         screens and providers
 ```
 
@@ -48,5 +48,7 @@ Dependencies point one way: `domain` <- `data`, `platform` <- `adapters` <- `mai
 Passwords: `docs/secrets.md` describes the three backends, how passwords move between them and what the file fallback does and does not protect. The Linux code talks to the Secret Service over D-Bus with the `dbus` package, so there is no libsecret to install or bundle. The file fallback uses the `cryptography` package (pure Dart). Android password storage is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/secrets/`. Real-keyring tests need `gnome-keyring` in a D-Bus session and run in CI (`secrets-linux-keyring`); without one they skip. Manual checks are in `docs/manual-tests/secret-store.md`.
 
 Android folder access is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/saf/`. The debug build also contains a test documents provider (`src/debug`), which the release build does not.
+
+WebDAV: `docs/webdav.md` describes what the app sends, the URL and base path rules, errors and retries. The client is a thin layer on `dart:io` `HttpClient` with the `xml` package for PROPFIND answers. Tests run an in-process HTTPS server; CI also runs `rclone serve webdav` (job `webdav-rclone`), and `test/fixtures/webdav/` holds a test certificate authority made by `tool/make_webdav_test_certs.py`. Manual checks are in `docs/manual-tests/webdav-remote.md`.
 
 Config (`config.json`) and the operation log (`operations.log`, capped under 1 MB) are stored in the platform's app data folder, which survives app updates. Passwords never enter `config.json` or `operations.log`. On Linux the same folder can hold the encrypted password fallback (`secrets.enc`, `secrets.key`), listed in `docs/secrets.md` with the other files an export must skip. See `docs/logging.md` for the rules on what must never be logged.
