@@ -1,0 +1,83 @@
+{
+  "server": "nextcloud",
+  "version": "Nextcloud 35.0.4",
+  "cases": {
+    "put-layout": {
+      "file.sav": 201,
+      "empty.sav": 201,
+      "a b#c%d (e) 'f' &g;h=@i:j+k~.sav": 201,
+      "café.sav": 201,
+      "save 😀.sav": 201,
+      "game.part": 400,
+      ".hidden.sav": 201
+    },
+    "mkcol-sub": {
+      "status": 201
+    },
+    "list": {
+      "status": 207
+    },
+    "stat-folder-slash": {
+      "status": 207
+    },
+    "stat-folder-noslash": {
+      "status": 207
+    },
+    "stat-file": {
+      "status": 207
+    },
+    "stat-nfd-file": {
+      "status": 207
+    },
+    "stat-missing": {
+      "status": 404
+    },
+    "mkcol-exists": {
+      "status": 405
+    },
+    "mkcol-noslash": {
+      "status": 201
+    },
+    "mkcol-noparent": {
+      "status": 409
+    },
+    "move-exists-file": {
+      "status": 412,
+      "targetSizeAfter": 9,
+      "targetSizeBefore": 9
+    },
+    "move-exists-folder": {
+      "status": 412,
+      "sourceStillThere": true
+    },
+    "move-folder-noslash": {
+      "status": 201
+    },
+    "delete-folder-noslash": {
+      "status": 204
+    },
+    "put-chunked": {
+      "status": 201,
+      "storedSize": 1048576
+    },
+    "put-noparent": {
+      "status": 404
+    },
+    "get-folder": {
+      "status": 200
+    },
+    "head-file": {
+      "status": 200,
+      "contentLength": 9
+    },
+    "options": {
+      "status": 200,
+      "dav": "1, 3, extended-mkcol, access-control, calendarserver-principal-property-search, nc-paginate, nextcloud-checksum-update, nc-calendar-search, nc-enable-birthday-calendar, 2",
+      "allow": "OPTIONS, GET, HEAD, DELETE, PROPFIND, PUT, PROPPATCH, COPY, MOVE, REPORT, LOCK, UNLOCK"
+    },
+    "cleanup": {
+      "status": 204
+    }
+  },
+  "serverHeader": "Apache/2.4.72 (Debian)"
+}

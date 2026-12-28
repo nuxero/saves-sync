@@ -80,7 +80,13 @@ void main() {
         (425, network),
         (429, network),
         (423, failsWith<StorageOtherError>('locked')),
-        (400, failsWith<StorageOtherError>('HTTP 400')),
+        // A 400 to PUT and MKCOL is about the name (webdav-compat WC3.11).
+        (
+          400,
+          m == 'PUT' || m == 'MKCOL'
+              ? failsWith<StorageOtherError>('does not accept this')
+              : failsWith<StorageOtherError>('HTTP 400'),
+        ),
         (418, failsWith<StorageOtherError>('HTTP 418')),
         (505, failsWith<StorageOtherError>('HTTP 505')),
         (200, failsWith<StorageOtherError>('does not look like')),
@@ -111,6 +117,13 @@ void main() {
     _Row('PUT 507', 'PUT', 507, put, noSpace),
     _Row('PUT 405', 'PUT', 405, put, notDav),
     _Row('MOVE 412', 'MOVE', 412, move, failsWith<StorageAlreadyExists>()),
+    _Row(
+      'MOVE 400',
+      'MOVE',
+      400,
+      move,
+      failsWith<StorageOtherError>('does not accept this'),
+    ),
     _Row('MOVE 409', 'MOVE', 409, move, failsWith<StorageNotFound>()),
     _Row('MOVE 404', 'MOVE', 404, move, failsWith<StorageNotFound>()),
     _Row('MOVE 403', 'MOVE', 403, move, forbidden),

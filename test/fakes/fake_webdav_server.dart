@@ -167,6 +167,32 @@ class FakeWebDavServer {
   /// GET answers claim `Content-Encoding: gzip` over plain bytes.
   bool gzipHeaderOnGet = false;
 
+  // ---- server behaviors found by webdav-compat (design 5, section 13) ----
+
+  /// `MOVE` replaces an existing destination even with `Overwrite: F`, as a
+  /// server that ignores the header would (D3).
+  bool ignoreOverwrite = false;
+
+  /// A request for a folder without its trailing `/` gets a 301 whose
+  /// `Location` is encoded the way Apache `mod_dir` writes it: lower-case
+  /// hex, and `( ) ' & ; = @ : +` left as they are (D4).
+  bool apacheSlashRedirects = false;
+
+  /// A `PUT` into a missing folder answers 500, as nginx does (F1).
+  bool put500WhenParentMissing = false;
+
+  /// `PUT`, `MKCOL` and `MOVE` to a name with this ending answer 400, as
+  /// Nextcloud does for `.part` (F2).
+  String? refuseNamesEndingWith;
+
+  /// A `Depth: 1` listing leaves out children whose names start with a dot,
+  /// as nginx `dav-ext` does (F3). `Depth: 0` and `GET` still find them.
+  bool hideDotNames = false;
+
+  /// A redirect sends a 64-byte body, one byte per this delay, to test that
+  /// a body that trickles in cannot hold the client (review of webdav-compat).
+  Duration? redirectBodyTrickle;
+
   final List<_Forced> _forced = <_Forced>[];
   final List<_Redirect> _redirects = <_Redirect>[];
   final Set<String> _stall = <String>{};
@@ -331,6 +357,27 @@ class FakeWebDavServer {
     }
     for (final _Redirect r in _redirects) {
       if (r.method == method && r.pathEquals == req.uri.path) {
+        final Duration? trickle = redirectBodyTrickle;
+        if (trickle != null) {
+          await _drain(req, rec);
+          rec.statusSent = r.code;
+          final HttpResponse resp = req.response
+            ..statusCode = r.code
+            ..bufferOutput = false
+            ..contentLength = 64;
+          resp.headers.set('location', r.location);
+          try {
+            for (int i = 0; i < 64; i++) {
+              resp.add(<int>[0x2e]);
+              await resp.flush();
+              await Future<void>.delayed(trickle);
+            }
+            await resp.close();
+          } catch (_) {
+            // The client went away, as it should.
+          }
+          return;
+        }
         await _send(
           req,
           rec,
@@ -362,6 +409,46 @@ class FakeWebDavServer {
     if (segs == null) {
       await _send(req, rec, 404, body: 'outside the prefix');
       return;
+    }
+    if (apacheSlashRedirects &&
+        segs.isNotEmpty &&
+        !req.uri.path.endsWith('/') &&
+        method != 'PUT' &&
+        method != 'MKCOL' &&
+        (_find(segs)?.isDir ?? false)) {
+      await _drain(req, rec);
+      final List<String> all = <String>[...?decodeHref(prefix), ...segs];
+      await _send(
+        req,
+        rec,
+        301,
+        headers: <String, String>{
+          'location':
+              '${plainHttp ? 'http' : 'https'}://127.0.0.1:$port/'
+              '${all.map(_apacheEncode).join('/')}/',
+        },
+      );
+      return;
+    }
+    final String? refused = refuseNamesEndingWith;
+    if (refused != null &&
+        (method == 'PUT' || method == 'MKCOL' || method == 'MOVE')) {
+      final String? dest = req.headers.value('destination');
+      final List<String>? target = method == 'MOVE'
+          ? (dest == null ? null : _segmentsOf(dest))
+          : segs;
+      if (target != null &&
+          target.isNotEmpty &&
+          target.last.endsWith(refused)) {
+        await _drain(req, rec);
+        await _send(
+          req,
+          rec,
+          400,
+          body: '"$refused" is a forbidden file type.',
+        );
+        return;
+      }
     }
     switch (method) {
       case 'PROPFIND':
@@ -448,7 +535,8 @@ class FakeWebDavServer {
       await _send(req, rec, 409);
       return;
     }
-    final bool overwrite = req.headers.value('overwrite') != 'F';
+    final bool overwrite =
+        ignoreOverwrite || req.headers.value('overwrite') != 'F';
     final bool existed = parent.children.containsKey(to.last);
     if (existed && !overwrite) {
       await _send(req, rec, 412);
@@ -528,7 +616,7 @@ class FakeWebDavServer {
       return;
     }
     if (parent == null || !parent.isDir) {
-      await _send(req, rec, 409);
+      await _send(req, rec, put500WhenParentMissing ? 500 : 409);
       return;
     }
     final _Node? existing = parent.children[segs.last];
@@ -622,6 +710,23 @@ class FakeWebDavServer {
   }
 
   // ---- PROPFIND -----------------------------------------------------------
+
+  static final RegExp _apacheKeep = RegExp(r"[A-Za-z0-9\-._~()'&;=@:+!*$,]");
+
+  /// How Apache writes a path segment in a `Location` (captured in
+  /// test/fixtures/webdav/answers/apache/summary.json).
+  static String _apacheEncode(String seg) {
+    final StringBuffer b = StringBuffer();
+    for (final int byte in utf8.encode(seg)) {
+      final String c = String.fromCharCode(byte);
+      if (byte < 128 && _apacheKeep.hasMatch(c)) {
+        b.write(c);
+      } else {
+        b.write('%${byte.toRadixString(16).padLeft(2, '0')}');
+      }
+    }
+    return b.toString();
+  }
 
   String _encode(String seg) {
     final String e = encodeSegment(seg);
@@ -722,6 +827,7 @@ class FakeWebDavServer {
     entry(segs, n);
     if (depth != '0' && n.isDir) {
       for (final MapEntry<String, _Node> c in n.children.entries) {
+        if (hideDotNames && c.key.startsWith('.')) continue;
         entry(<String>[...segs, c.key], c.value);
       }
     }

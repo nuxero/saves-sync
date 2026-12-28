@@ -14,6 +14,11 @@ import 'storage_exception.dart';
 enum ConnectionStep {
   list,
   createFolder,
+
+  /// The new folder, whose name starts with a dot, shows in a listing. nginx
+  /// with `dav-ext` leaves such names out (spec `webdav-compat`, F3), which
+  /// would hide partial snapshots and save files that start with a dot.
+  listShowsNew,
   writeFile,
   checkSize,
   renameFile,
@@ -62,13 +67,20 @@ final class ConnectionTestResult {
 /// (R5.3).
 const String connectionTestPrefix = '.save-sync-test-';
 
+/// The message of the [ConnectionStep.listShowsNew] failure.
+const String hiddenNamesMessage =
+    'The server leaves names that start with a dot out of folder listings. '
+    'Save Sync needs them for snapshots in progress and for save files that '
+    'start with a dot. Use a server that lists them.';
+
 const List<int> _probe = <int>[
   83, 97, 118, 101, 83, 121, 110, 99, 32, 116, 101, 115, 116, 10, //
 ];
 
 /// Runs the checks in the base path of [remote] and cleans up after itself.
 ///
-/// Steps: list, create a folder, write a small file, check its size, rename
+/// Steps: list, create a folder, list again and find it (its name starts
+/// with a dot), write a small file, check its size, rename
 /// the file, rename the folder (the `.partial-` step of a push, R4.3), delete
 /// the file, delete the folder. After the first failure the other steps are
 /// skipped and cleanup runs. Nothing but the names it created is touched.
@@ -120,6 +132,17 @@ Future<ConnectionTestResult> testRemoteStorage(
     if (!await run(ConnectionStep.createFolder, () async {
       await remote.createFolder(folder, cancel: cancel);
       created = true;
+    })) {
+      return;
+    }
+    if (!await run(ConnectionStep.listShowsNew, () async {
+      final List<RemoteEntry> all = await remote.list(
+        RelPath.root,
+        cancel: cancel,
+      );
+      if (!all.any((RemoteEntry e) => e.name == folderName)) {
+        throw const StorageOtherError(hiddenNamesMessage);
+      }
     })) {
       return;
     }

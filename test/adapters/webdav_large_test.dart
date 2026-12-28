@@ -1,9 +1,11 @@
 // Memory and 4 GB checks (spec webdav-remote, WD14.4, design 8.2).
 //
-// Needs time and disk, so it runs only with RUN_LARGE=1. The `webdav-rclone`
+// Needs time and disk, so it runs only with RUN_LARGE=1. The `webdav-compat`
 // CI job sets it. Two parts:
-//  - against `rclone serve webdav` (WEBDAV_TEST_URL): 2.5 GiB up and down,
-//    resident memory of this process must stay flat;
+//  - against the server of WEBDAV_TEST_URL (every server of the
+//    `webdav-compat` job): 2.5 GiB up and down (WEBDAV_LARGE_MIB changes the
+//    size), resident memory of this process must stay flat, and the time
+//    after the last body byte is printed for DavLimits.putReply;
 //  - against the in-process fake server in "discard" mode: 4 GiB + 1 byte,
 //    which proves the length and progress arithmetic. The server stores
 //    nothing, so memory stays flat there too.
@@ -16,11 +18,10 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:save_sync/adapters/webdav_storage.dart';
-import 'package:save_sync/domain/rules/webdav_endpoint.dart';
 import 'package:save_sync/platform/storage_common.dart';
 
-import '../fakes/fake_secret_store.dart';
 import '../fakes/webdav_harness.dart';
+import '../fakes/webdav_test_server.dart';
 
 const int mib = 1024 * 1024;
 const int gib = 1024 * mib;
@@ -62,55 +63,39 @@ void main() {
   const String skip = 'set RUN_LARGE=1 to run';
 
   test(
-    '2.5 GiB to and from rclone with flat memory',
+    'a large file to and from the server with flat memory',
     () async {
-      final FakeSecretStore secrets = FakeSecretStore();
-      await secrets.writePassword(
-        'r1',
-        Platform.environment['WEBDAV_TEST_PASSWORD'] ?? '',
-      );
-      final EndpointValid e = parseWebDavEndpoint(
-        _url!,
-        'large-${DateTime.now().millisecondsSinceEpoch}',
-      ) as EndpointValid;
-      final WebDavStorage s = WebDavStorage(
-        endpoint: e.endpoint,
-        username: Platform.environment['WEBDAV_TEST_USER'] ?? 'test',
-        remoteId: 'r1',
-        secrets: secrets,
-        clientFactory: () => HttpClient(
-          context: SecurityContext(withTrustedRoots: false)
-            ..setTrustedCertificates(
-              Platform.environment['WEBDAV_TEST_CA'] ??
-                  'test/fixtures/webdav/ca.pem',
-            ),
-        ),
-      );
-      // The base folder: make it through a storage on the server root.
-      final EndpointValid root =
-          parseWebDavEndpoint(_url!, null) as EndpointValid;
-      await WebDavStorage(
-        endpoint: root.endpoint,
-        username: Platform.environment['WEBDAV_TEST_USER'] ?? 'test',
-        remoteId: 'r1',
-        secrets: secrets,
-        clientFactory: () => HttpClient(
-          context: SecurityContext(withTrustedRoots: false)
-            ..setTrustedCertificates(
-              Platform.environment['WEBDAV_TEST_CA'] ??
-                  'test/fixtures/webdav/ca.pem',
-            ),
-        ),
-      ).createFolder(RelPath([e.endpoint.basePath.single]));
-
-      const int size = 2 * gib + 512 * mib;
+      final TestServer server = TestServer.fromEnvironment()!;
+      addTearDown(server.cleanUp);
+      final WebDavStorage s = await server.fresh();
+      // 2.5 GiB unless WEBDAV_LARGE_MIB says otherwise (webdav-compat D9).
+      final int size =
+          (int.tryParse(Platform.environment['WEBDAV_LARGE_MIB'] ?? '') ??
+              2560) *
+          mib;
       final RelPath f = RelPath(['big.bin']);
+      final Stopwatch clock = Stopwatch()..start();
+      Duration lastChunk = Duration.zero;
       final int upGrowth = await peakGrowth(
-        () => s.upload(f, generated(size), length: size),
+        () => s.upload(
+          f,
+          generated(
+            size,
+            onChunk: (int sent) {
+              if (sent == size) lastChunk = clock.elapsed;
+            },
+          ),
+          length: size,
+        ),
       );
+      // From the last chunk handed over to the end of upload: the reply to
+      // the PUT plus the size check (WC5.2, DavLimits.putReply).
+      final Duration afterBody = clock.elapsed - lastChunk;
+      final Duration upTime = clock.elapsed;
       expect((await s.stat(f))!.size, size);
 
       int got = 0;
+      final Stopwatch down = Stopwatch()..start();
       final int downGrowth = await peakGrowth(() async {
         await for (final List<int> c in s.download(f)) {
           got += c.length;
@@ -120,6 +105,9 @@ void main() {
       await s.delete(f);
       // ignore: avoid_print
       print(
+        '${server.name}: ${size ~/ mib} MiB, up ${upTime.inSeconds} s '
+        '(${afterBody.inMilliseconds} ms after the last byte), '
+        'down ${down.elapsed.inSeconds} s; '
         'peak growth: up ${upGrowth ~/ mib} MiB, down ${downGrowth ~/ mib} MiB',
       );
       expect(upGrowth, lessThan(200 * mib));

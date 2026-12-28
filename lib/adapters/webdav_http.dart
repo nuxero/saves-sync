@@ -76,6 +76,7 @@ class _TooLong implements Exception {
 }
 
 const int _discardLimit = 64 * 1024;
+const Duration _discardTime = Duration(seconds: 2);
 
 /// The reply to a request. Read the body with [readLimited], stream it
 /// through [raw], or call [discard].
@@ -125,21 +126,35 @@ final class DavResponse {
     return done.future;
   }
 
+  /// Closes the connection without reading the body.
+  Future<void> drop() => raw.listen(null).cancel();
+
   /// Releases the connection. Reads a small body to keep it reusable, and
-  /// drops the connection when the body is long.
+  /// drops the connection when the body is long, takes more than
+  /// [_discardTime] in total, or the request's cancel token fires. A body
+  /// that trickles in therefore cannot hold the caller (webdav-compat
+  /// review: a redirect body read inside a time-limited check).
   Future<void> discard() async {
     final Completer<void> done = Completer<void>();
     int n = 0;
     late StreamSubscription<List<int>> sub;
+    void stop() {
+      if (done.isCompleted) return;
+      sub.cancel();
+      done.complete();
+    }
+
+    final Timer limit = Timer(_discardTime, stop);
+    final CancelToken? token = _cancel;
+    if (token != null) {
+      unawaited(token.whenCancelled.then((_) => stop()));
+    }
     sub = raw
-        .timeout(const Duration(seconds: 2))
+        .timeout(_discardTime)
         .listen(
           (List<int> c) {
             n += c.length;
-            if (n > _discardLimit && !done.isCompleted) {
-              sub.cancel();
-              done.complete();
-            }
+            if (n > _discardLimit) stop();
           },
           onError: (Object _) {
             if (!done.isCompleted) done.complete();
@@ -150,6 +165,7 @@ final class DavResponse {
           cancelOnError: true,
         );
     await done.future;
+    limit.cancel();
   }
 }
 
@@ -482,10 +498,24 @@ final class DavHttp {
     final Uri? target = Uri.tryParse(loc);
     if (target == null) return false;
     final Uri abs = url.resolveUri(target);
-    return abs.scheme == url.scheme &&
-        abs.host == url.host &&
-        abs.port == url.port &&
-        abs.path == '${url.path}/' &&
-        !abs.hasQuery;
+    if (abs.scheme != url.scheme ||
+        abs.host != url.host ||
+        abs.port != url.port ||
+        abs.hasQuery ||
+        !abs.path.endsWith('/') ||
+        url.path.endsWith('/')) {
+      return false;
+    }
+    // Compared by decoded segments, not as strings: Apache writes the
+    // `Location` with lower-case hex and `(` `)` unencoded, while the client
+    // encodes them (spec webdav-compat, D4).
+    final List<String>? want = decodeHref(url.path);
+    final List<String>? got = decodeHref(abs.path);
+    if (want == null || got == null) return false;
+    if (got.length != want.length) return false;
+    for (int i = 0; i < want.length; i++) {
+      if (got[i] != want[i]) return false;
+    }
+    return true;
   }
 }

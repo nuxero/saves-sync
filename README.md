@@ -49,9 +49,11 @@ Passwords: `docs/secrets.md` describes the three backends, how passwords move be
 
 Android folder access is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/saf/`. The debug build also contains a test documents provider (`src/debug`), which the release build does not.
 
-WebDAV: `docs/webdav.md` describes what the app sends, the URL and base path rules, errors and retries. The client is a thin layer on `dart:io` `HttpClient` with the `xml` package for PROPFIND answers. Tests run an in-process HTTPS server; CI also runs `rclone serve webdav` (job `webdav-rclone`), and `test/fixtures/webdav/` holds a test certificate authority made by `tool/make_webdav_test_certs.py`. Manual checks are in `docs/manual-tests/webdav-remote.md`.
+WebDAV: `docs/webdav.md` describes what the app sends, the URL and base path rules, errors and retries. The client is a thin layer on `dart:io` `HttpClient` with the `xml` package for PROPFIND answers. Tests run an in-process HTTPS server, and `test/fixtures/webdav/` holds a test certificate authority made by `tool/make_webdav_test_certs.py`. Manual checks are in `docs/manual-tests/webdav-remote.md`.
 
 WebDAV trust (spec `webdav-tls`): `http://` remotes need a saved confirmation, and a certificate the system does not trust can be pinned per remote by its SHA-256 fingerprint (`docs/webdav.md`, "Plain HTTP" and "Certificates the system does not trust"). The rule lives in `lib/adapters/webdav_trust.dart`; certificate values are in `lib/domain/models/certificate.dart`. CI job `webdav-tls` tests it against `rclone` with self-signed fixtures. Manual checks are in `docs/manual-tests/webdav-tls.md`.
+
+WebDAV servers (spec `webdav-compat`): CI job `webdav-compat` runs `test/adapters/webdav_server_test.dart` and the large-file test against rclone, Apache `mod_dav_fs`, nginx `dav-ext` and Nextcloud. Their configurations are in `tool/webdav-servers/`; `tool/webdav-servers/start.sh <server>` starts one (Docker, except rclone) and prints the test variables, `stop.sh` stops it. `tool/webdav_capture.dart` saves what a server answers to `test/fixtures/webdav/answers/<server>/`, which `webdav_answers_test.dart` parses in every test run. The compatibility table is in `docs/webdav.md`; other servers are checked with `docs/manual-tests/webdav-compat.md`.
 
 Config migrations live in `lib/data/config_migrations.dart`. Every new persisted field adds a step there and bumps `JsonConfigRepository.currentSchemaVersion` (now 2); the file before a migration is kept as `config.json.v<n>.bak`.
 
