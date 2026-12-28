@@ -54,4 +54,4 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
   - `check`, every `webdav-compat` entry, `webdav-tls` and the other jobs pass. Fill design section 13 and the "Results" of the pull request.
   - Manual: run `docs/manual-tests/webdav-compat.md` against ownCloud and a Synology NAS if one is available, and fill their rows. Until then they stay "not checked yet" (WC6.2).
   - _Requirements: all_
-  - CI part done on 91d9bc5 (every job of both workflows passed); the documentation commit is checked by the run after it. Still open: ownCloud and Synology by hand.
+  - CI part done: on 91d9bc5 and on cde1527 (documentation) every job of both workflows passed. On cde1527 the API 29 emulator job first failed to download a Gradle plugin (`kotlin-stdlib` 2.3.20 not found on the plugin portal) and passed on a rerun. Still open: ownCloud and Synology by hand.
