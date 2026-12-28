@@ -51,6 +51,18 @@ void main() {
     downloadStall: Duration(seconds: 10),
   );
 
+  test('a server that closes early is not counted as a cut', () async {
+    final WebDavStorage s = h.make(base: 'b', url: viaProxy, limits: limits);
+    h.server.dropPutAfter(mib);
+    p.cutUpstreamAfter(4 * mib);
+    final Uint8List data = pattern(8 * mib);
+    await expectLater(
+      s.upload(RelPath(['f.bin']), chunked(data), length: data.length),
+      throwsA(isA<StorageNetworkError>()),
+    );
+    expect(p.cuts, 0);
+  });
+
   test('passes TLS and 8 MiB both ways unchanged', () async {
     final WebDavStorage s = h.make(base: 'b', url: viaProxy, limits: limits);
     final Uint8List data = pattern(8 * mib);
@@ -71,8 +83,10 @@ void main() {
       s.upload(RelPath(['f.bin']), chunked(data), length: data.length),
       throwsA(isA<StorageNetworkError>()),
     );
-    expect(p.cuts, greaterThan(0));
-    expect(h.server.requestsOf('PUT').single.bodyBytes, lessThan(8 * mib));
+    expect(p.cuts, 1);
+    final int arrived = h.server.requestsOf('PUT').single.bodyBytes;
+    expect(arrived, greaterThan(0));
+    expect(arrived, lessThan(8 * mib));
   });
 
   test('a cut downstream ends the download with a network error', () async {
@@ -90,6 +104,9 @@ void main() {
         got += c.length;
       }
     }(), throwsA(isA<StorageNetworkError>()));
+    // The body started and the armed cut, not another failure, ended it.
+    expect(got, greaterThan(0));
     expect(got, lessThan(8 * mib));
+    expect(p.cuts, 1);
   });
 }

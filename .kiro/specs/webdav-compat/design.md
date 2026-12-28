@@ -98,7 +98,7 @@ What stays a limit even with D2: `list` returns the stored name, so a `pull` fro
 
 R4.7 says a push must fail rather than overwrite an existing snapshot. The client relies on `Overwrite: F` for that. A server that ignores the header replaces the destination silently, and none of the CI servers can show whether Synology does (it is checked only by hand). One `PROPFIND` `Depth: 0` on the destination before the `MOVE` costs one small request per rename; `push` renames once per snapshot and `testRemoteStorage` twice. If the destination exists, `rename` throws `StorageAlreadyExists` with the 412 message and sends no `MOVE`.
 
-A destination created by someone else between the two requests is still not detected on a server that ignores `Overwrite: F`. The same race is accepted for `createFolder` (webdav-remote D9).
+A destination created by someone else between the two requests is still not detected on a server that ignores `Overwrite: F`. The same race is accepted for `createFolder` (webdav-remote D9). `docs/webdav.md` says so in the compatibility section.
 
 ### 3.4 Decision D4: slash redirects compared by segments
 
@@ -165,7 +165,7 @@ Each fix has a switch in `FakeWebDavServer` that mimics the server and a test in
 | D4 slash redirect | `slashRedirectEncoding(lowerHex \| keepReserved)`: the 301 `Location` is encoded in another style | `stat` and `delete` of folders with awkward names follow the redirect once |
 | D2 positional self | not taken (section 3.2), so no switch | |
 | D4 slash redirect | `apacheSlashRedirects`: a request for a folder without `/` gets a 301 whose `Location` is encoded as Apache writes it (lower-case hex, `( ) ' & ; = @ : +` raw) | `stat`, `rename` and `delete` of folders with every awkward name follow the redirect; the whole contract passes with the switch on; a redirect to another folder still fails |
-| F1 `PUT` 500 with a missing folder | `put500WhenParentMissing` | `upload` into a missing folder throws `StorageNotFound`; a 500 with the folder there stays `StorageNetworkError`; a missing base path names the base path; the whole contract passes with the switch on |
+| F1 `PUT` 500 with a missing folder | `put500WhenParentMissing` | `upload` into a missing folder throws `StorageNotFound`; a 500 with the folder there stays `StorageNetworkError`; a missing base path names the base path; a cancel during the folder check ends within 1 s with `StorageCancelled`; a check that runs out of the `cleanup` limit keeps the network error; the whole contract passes with the switch on |
 | F2 refused names | `refuseNamesEndingWith('.part')` | `upload`, `createFolder` and `rename` to such a name throw `StorageOtherError` with `nameRefusedMessage` |
 | F3 dot names left out | `hideDotNames` | `testRemoteStorage` stops at `listShowsNew` with `hiddenNamesMessage` and leaves nothing behind |
 
@@ -213,7 +213,9 @@ For each server folder, `webdav_answers_test.dart` starts the fake server, subst
 | `WEBDAV_TEST_CA` | as today; unset means `test/fixtures/webdav/ca.pem` |
 | `WEBDAV_TEST_PLAIN_HTTP` | `1` for an `http://` URL; the test uses `DavTrust.plainHttp(origin)` |
 | `WEBDAV_TEST_SYSTEM_TRUST` | `1` for a manual run against a server with a public certificate; no `clientFactory` |
-| `WEBDAV_TEST_LEGACY_URL` | optional second URL (Nextcloud `remote.php/webdav/`) for WC3.8 |
+| `WEBDAV_TEST_LEGACY_URL` | second URL (Nextcloud `remote.php/webdav/`) for WC3.8; required when the server's profile has `hasLegacyUrl`, optional otherwise |
+
+`WEBDAV_RCLONE_BIN` is not read by the server test; it only tells `start.sh rclone` (and `webdav_tls_rclone_test.dart`) where the binary is.
 
 As today, the file skips when `WEBDAV_TEST_URL` is unset and fails when it is set and the server does not answer.
 
@@ -224,19 +226,20 @@ final class ServerProfile {
   final bool storesNamesAsNfc;            // Nextcloud: listings show NFC (WC3.2)
   final List<String> refusedNameEndings;  // Nextcloud: '.part' (F2)
   final bool hidesDotNames;               // nginx dav-ext (F3)
+  final bool hasLegacyUrl;                // Nextcloud: the legacy-URL test must run (WC3.8)
   bool refuses(String name);
   String? listedName(String name);        // null when the listing leaves it out
 }
 const Map<String, ServerProfile> serverProfiles = {
   'rclone': ServerProfile(), 'apache': ServerProfile(),
   'nginx': ServerProfile(hidesDotNames: true),
-  'nextcloud': ServerProfile(storesNamesAsNfc: true, refusedNameEndings: ['.part']),
+  'nextcloud': ServerProfile(storesNamesAsNfc: true, refusedNameEndings: ['.part'], hasLegacyUrl: true),
 };
 ```
 
 Each field's doc comment holds the reason, in the same words as the table in `docs/webdav.md`. `listedName` maps only `e` + U+0301 to `é`, which is the only NFD sequence the tests use; the test code has no Unicode library either.
 
-An unknown server name gets the default profile, so a manual run expects the strictest behavior. A field is added only for a difference the client cannot hide and that the table documents (WC2.3).
+An unknown server name gets the default profile: names stored as sent, none refused, dot names listed, no legacy URL. A manual run against a known product uses its name. A field is added only for a difference the client cannot hide and that the table documents (WC2.3).
 
 ### 7.3 Groups
 
@@ -251,6 +254,8 @@ An unknown server name gets the default profile, so a manual run expects the str
 7. Legacy URL, when set.
 8. Wrong password, last (WC2.5).
 
+`tearDownAll` deletes every base folder the file made (`TestServer.cleanUp`), and the large test does the same, so a run leaves nothing on the account unless it is killed.
+
 ## 8. Cutting proxy (`cutting_proxy.dart`)
 
 ```dart
@@ -264,17 +269,19 @@ final class CuttingProxy {
 }
 ```
 
+The test does not change the storage's URL. `TestServer.storage(viaProxy: port)` gives the storage a client whose `connectionFactory` opens a TCP connection to `127.0.0.1:<port>` and, for `https`, runs TLS over it with `SecureSocket.secure(host: <server host>)`. So the certificate is checked against the real host name and the `Host` header stays the real one, and the proxy works for a server on another machine (review finding on the first version, which only replaced the port). `cuts` counts only the cuts the proxy made at its byte limit.
+
 Each accepted socket gets its own upstream socket, and bytes are piped both ways with back-pressure (`pause` when the other side's `flush` is pending). When the count passes the limit, both sockets are destroyed. Counting starts per connection; the test arms the cut, makes one storage with a fresh `HttpClient` (no pooled connection) and sends one request.
 
-The client URL points at the proxy port. For HTTPS the certificate is for `127.0.0.1`, so it validates on any port. For Nextcloud the plain HTTP trust is for the proxy origin. The proxy forwards bytes, so Nextcloud sees `Host: 127.0.0.1:<proxy port>`; its `trusted_domains` check ignores the port (confirmed: the cut tests pass through a proxy on a random port with only `127.0.0.1` trusted).
+Since the URL stays the server's, the plain HTTP trust for Nextcloud is the server's origin, and Nextcloud's `trusted_domains` sees its own address.
 
-Tests (WC4): cut a 32 MiB `PUT` after 16 MiB upstream; cut a 32 MiB `GET` after 16 MiB downstream. Both end in `StorageNetworkError` within the `putReply` and `downloadStall` limits, set to 30 s for these tests. Then a direct upload of the same path succeeds and `stat` shows 32 MiB. Whether a partial file was left after the cut is read with `stat` before the repair and printed for the table, not asserted.
+Tests (WC4): cut a 32 MiB `PUT` after 16 MiB upstream; cut a 32 MiB `GET` after 16 MiB downstream. Both end in `StorageNetworkError` within the `putReply` and `downloadStall` limits, set to 30 s for these tests. Both tests also check that the proxy made exactly one cut, and the `GET` test that some body bytes arrived. Then a direct upload of the same path succeeds and `stat` shows 32 MiB. Whether a partial file was left after the cut is read with `stat` before the repair and printed for the table, not asserted.
 
 ## 9. Server setup
 
 ### 9.1 `start.sh <server>` and `stop.sh <server>`
 
-Makes a random password, starts the server, waits up to 120 s (Nextcloud installs on first start) for a `PROPFIND` `Depth: 0` to answer 207, prints the server version, and writes the variables of 7.1 to `$GITHUB_ENV` when it is set, or prints `export` lines otherwise. On a timeout it prints the server log and exits non-zero (WC1.6). The password goes to `::add-mask::` first when running on Actions.
+Makes a random password, starts the server (rclone from `WEBDAV_RCLONE_BIN`, or a download of release `WEBDAV_RCLONE_RELEASE`, default 1.68.2, into the state folder), waits up to 120 s (Nextcloud installs on first start) for a `PROPFIND` `Depth: 0` to answer 207, prints the server version, and writes the variables of 7.1 to `$GITHUB_ENV` when it is set, or prints `export` lines otherwise. Every `curl` has a 5 s connect and 10 s total limit, and the waits are deadlines on wall time. On a timeout it prints the server log and exits non-zero (WC1.6). It always sets `WEBDAV_TEST_PLAIN_HTTP` (0 or 1), and outside Actions prints `unset WEBDAV_TEST_LEGACY_URL` for servers without one, so variables from a server started earlier in the same shell do not carry over. The password goes to `::add-mask::` first when running on Actions.
 
 ### 9.2 Apache (`tool/webdav-servers/apache/`)
 
@@ -352,13 +359,13 @@ The sentence "Nextcloud, ownCloud, Apache `mod_dav`, nginx `dav-ext` and Synolog
 For ownCloud and Synology (and any other server): enable WebDAV, create a user and a test folder, then on a Linux machine with this repository run
 
 ```
-WEBDAV_TEST_SERVER=synology WEBDAV_TEST_URL=https://nas.local:5006/saves/ \
-WEBDAV_TEST_USER=… WEBDAV_TEST_PASSWORD=… WEBDAV_TEST_SYSTEM_TRUST=1 RUN_LARGE=1 \
-  flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
+export WEBDAV_TEST_SERVER=synology WEBDAV_TEST_URL=https://nas.local:5006/saves/
+export WEBDAV_TEST_USER=… WEBDAV_TEST_PASSWORD=… WEBDAV_TEST_SYSTEM_TRUST=1
+RUN_LARGE=1 flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
 dart run tool/webdav_capture.dart --out test/fixtures/webdav/answers/synology
 ```
 
-For a self-signed server, set `WEBDAV_TEST_CA` to its certificate instead of `WEBDAV_TEST_SYSTEM_TRUST`. Then fill the row: version, date, app commit, results, and commit the captures after checking them for secrets. The large test needs 2.5 GiB free on the server.
+The variables are exported so that both commands get them. For a self-signed server, unset `WEBDAV_TEST_SYSTEM_TRUST` and set `WEBDAV_TEST_CA` to its certificate. Then fill the row: version, date, app commit, results, and commit the captures after checking them for secrets. The large test needs 2.5 GiB free on the server.
 
 ## 12. Open points and risks
 
@@ -368,7 +375,7 @@ For a self-signed server, set `WEBDAV_TEST_CA` to its certificate instead of `WE
 4. **`putReply`** (10 minutes) is kept: the longest time after the last byte of a 2.5 GiB `PUT` was 23 seconds (Nextcloud in the sandbox), under a quarter of the limit (WC5.2). Synology stays unmeasured until someone runs the manual steps.
 5. **500 as transient** is kept. nginx answers 500 for a permanent condition (a `PUT` into a missing folder); F1 handles that case with a check instead of removing 500 from the list (WC3.12). No other permanent 500 was seen.
 6. **Reverse proxies.** No CI server runs behind one. The WD5.5 error stays the only handling, as webdav-remote design 6.1 decided; no per-product rule is added (D6).
-7. **The Debian packages** inside the pinned base image change only when the digest changes, which is a commit. `apt-get update` in the Dockerfile still fetches the current bookworm packages, so a security update can change a patch version between runs; the job prints the version.
+7. **The Debian packages** are pinned: both Dockerfiles read a snapshot of the Debian archive (`debian-snapshot.sources`, 2026-12-28 on `snapshot.debian.org`) and install the server packages at fixed versions, so a rebuild installs the versions the table names. The cost is a dependency on `snapshot.debian.org`, which is slower than the normal mirrors and limits heavy use; a build that fails there fails the entry with an `apt-get` error, not with a different server.
 8. **ownCloud and Synology** are not checked yet (WC6.2).
 
 ## 13. Results of the build
@@ -378,7 +385,7 @@ For a self-signed server, set `WEBDAV_TEST_CA` to its certificate instead of `WE
 | ID | Server | What happened | Fix |
 |---|---|---|---|
 | D4 | Apache | A folder addressed without `/` gets a 301 whose `Location` has lower-case hex and `( )` raw (`dir%20(1)%20%c3%a9/`). The client compared the raw string with its own encoding (`dir%20%281%29%20%C3%A9`), so `stat`, `rename` and `delete` of such a folder failed with "The server moved this address". | Compare by origin and decoded segments (`webdav_http.dart`). |
-| F1 | nginx | A `PUT` into a missing folder answers 500. 500 is transient, so the contract test "upload into a missing folder throws `StorageNotFound`" failed, and the sync engine would retry it. | After a 500 to a `PUT`, one `PROPFIND` `Depth: 0` on the parent (5 s limit). Missing: `StorageNotFound` (or the base path message). Otherwise, or when the check fails: the transient error. |
+| F1 | nginx | A `PUT` into a missing folder answers 500. 500 is transient, so the contract test "upload into a missing folder throws `StorageNotFound`" failed, and the sync engine would retry it. | After a 500 to a `PUT`, one `PROPFIND` `Depth: 0` on the parent. Only its status is used and its body is never read; the whole check is limited to `DavLimits.cleanup` (5 s) and follows the upload's cancel token. Missing: `StorageNotFound` (or the base path message). Otherwise, or when the check fails or runs out of time: the transient error. A cancel: `StorageCancelled`. |
 | F2 | Nextcloud | A `PUT` of `game.part` answers 400 with `".part" is a forbidden file type`. The message was "The server refused the request (HTTP 400)". | A 400 to `PUT`, `MKCOL` or `MOVE` maps to `nameRefusedMessage`: "The server does not accept this file or folder name. Rename it, or check the server's rules for names." The app's requests are well formed, so a 400 to these methods is about the name. |
 | F3 | nginx | `dav-ext` leaves names that start with `.` out of `Depth: 1` listings (`.partial-…` folders and `.hidden.sav`), while `Depth: 0` and `GET` find them. Found by the awkward-names test (`.hidden`). | No client fix is possible. `testRemoteStorage` gains the step `listShowsNew`: after creating `.save-sync-test-<hex>`, it lists the base path and fails with `hiddenNamesMessage` when the folder is missing. "Test connection" on nginx `dav-ext` now fails at that step. |
 | D2 | Nextcloud | Names are stored in NFC, but `href`s echo the request path. | Not needed (section 3.2). Listed child names are NFC; documented. |

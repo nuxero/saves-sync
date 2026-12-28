@@ -2,7 +2,7 @@
 
 The CI job `webdav-compat` covers rclone, Apache `mod_dav_fs`, nginx `dav-ext` and Nextcloud. Servers that cannot run in CI (ownCloud, Synology DSM, a Nextcloud behind HTTPS, anything else) are checked by running the same test file against them from a Linux machine with this repository and Flutter. The result goes into the compatibility table in `docs/webdav.md`.
 
-Use a test account and an empty test folder. The tests create and delete folders named `t-<time>-<random>` and `cap-<hex>` in the server URL's folder, and need about 2.5 GiB free for the large-file test.
+Use a test account and an empty test folder. The tests create folders named `t-<time>-<random>` and `cap-<hex>` in the server URL's folder and delete them at the end. A run that is stopped or crashes can leave some behind (about 64 MiB each for the cut-connection tests); delete them by hand. The large-file test needs about 2.5 GiB free.
 
 ## 1. Prepare the server
 
@@ -12,14 +12,31 @@ Use a test account and an empty test folder. The tests create and delete folders
 
 ## 2. Run the tests
 
+`WEBDAV_TEST_SERVER` selects the expectations in `test/fakes/server_profiles.dart`. For a server that has a profile, use its name: `nextcloud` for a Nextcloud over HTTPS (it refuses `*.part` names and needs `WEBDAV_TEST_LEGACY_URL=https://<host>/remote.php/webdav/`), `nginx` for nginx with `dav-ext`. Any other name, such as `synology` or `owncloud`, uses the default profile: names stored as sent, no name refused, dot names listed. When the server differs from that, the failing test shows how, and a new profile entry with a table row is the fix.
+
 ```
-export WEBDAV_TEST_SERVER=synology            # a free name; unknown names expect the strictest behavior
+export WEBDAV_TEST_SERVER=synology
 export WEBDAV_TEST_URL=https://nas.local:5006/saves-test/
 export WEBDAV_TEST_USER=<user>
 read -rs WEBDAV_TEST_PASSWORD && export WEBDAV_TEST_PASSWORD
-export WEBDAV_TEST_SYSTEM_TRUST=1             # a certificate the system trusts
-# or, for a self-signed certificate: export WEBDAV_TEST_CA=/path/to/server.pem
-# or, for http://: export WEBDAV_TEST_PLAIN_HTTP=1
+```
+
+Then pick exactly one trust setting:
+
+```
+# A certificate the system trusts:
+unset WEBDAV_TEST_CA WEBDAV_TEST_PLAIN_HTTP; export WEBDAV_TEST_SYSTEM_TRUST=1
+
+# A self-signed certificate (or one from a private authority):
+unset WEBDAV_TEST_SYSTEM_TRUST WEBDAV_TEST_PLAIN_HTTP; export WEBDAV_TEST_CA=/path/to/server.pem
+
+# Plain http://:
+unset WEBDAV_TEST_SYSTEM_TRUST WEBDAV_TEST_CA; export WEBDAV_TEST_PLAIN_HTTP=1
+```
+
+and run:
+
+```
 RUN_LARGE=1 flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
 ```
 
@@ -28,7 +45,7 @@ Expect every test to pass. A test that fails names the behavior: note the test n
 ## 3. Capture the answers
 
 ```
-dart run tool/webdav_capture.dart --out test/fixtures/webdav/answers/synology
+dart run tool/webdav_capture.dart --out test/fixtures/webdav/answers/synology   # same exported variables
 flutter test test/adapters/webdav_answers_test.dart
 ```
 

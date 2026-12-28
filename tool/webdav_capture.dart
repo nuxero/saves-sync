@@ -127,21 +127,45 @@ Future<int?> sizeOf(List<String> segs) async {
   return m == null ? null : int.parse(m.group(1)!);
 }
 
-String redact(String s) {
+String _hexClass(int nibble) {
+  final String h = nibble.toRadixString(16);
+  return h == h.toUpperCase() ? h : '[${h.toUpperCase()}$h]';
+}
+
+/// A pattern that matches [segment] in any percent-encoding a server may
+/// write: each byte as `%XX` in either case, or an ASCII character as it is.
+String _anyEncoding(String segment) {
+  final StringBuffer b = StringBuffer();
+  for (final int byte in utf8.encode(segment)) {
+    final String hex = '%${_hexClass(byte >> 4)}${_hexClass(byte & 15)}';
+    final String c = String.fromCharCode(byte);
+    if (byte < 128 && c != '/' && c != '%' && byte > 32) {
+      b.write('(?:${RegExp.escape(c)}|$hex)');
+    } else {
+      b.write(hex);
+    }
+  }
+  return b.toString();
+}
+
+String redact(String s) => redactWith(s, root: root, cap: cap);
+
+/// Replaces the origin of [root], its path and [cap] with placeholders.
+String redactWith(String s, {required Uri root, required String cap}) {
   final String origin = '${root.scheme}://${root.authority}';
   String out = s.replaceAll(origin, '{origin}');
   // Also the origin without a default port, as some servers write it.
   out = out.replaceAll('${root.scheme}://${root.host}', '{origin}');
-  final String path = root.path.endsWith('/')
-      ? root.path.substring(0, root.path.length - 1)
-      : root.path;
   // Only where a path starts: at the start of a Location, after `>` in an
   // href, or after the origin. Apache's property namespace
-  // `http://apache.org/dav/props/` must stay as it is.
-  for (final String p in <String>{path, Uri.decodeFull(path)}) {
-    if (p.isEmpty) continue;
+  // `http://apache.org/dav/props/` must stay as it is. The root path is
+  // matched by its decoded segments, so `%C3%A9`, `%c3%a9` and a raw `(`
+  // all match, while the case of the names themselves still counts.
+  final List<String>? segs = decodeHref(root.path);
+  if (segs != null && segs.isNotEmpty) {
+    final String any = segs.map(_anyEncoding).join('/');
     out = out.replaceAllMapped(
-      RegExp('(^|>|\\{origin\\})${RegExp.escape(p)}(?=/|<|\$)'),
+      RegExp('(^|>|\\{origin\\})/$any(?=/|<|"|\$)'),
       (Match m) => '${m[1]}{root}',
     );
   }
@@ -185,8 +209,12 @@ Future<void> main(List<String> args) async {
       if (loc != null) 'location': redact(loc),
       ...extra,
     };
+    final File xml = File('${out.path}/$name.xml');
     if (a.status == 207) {
-      File('${out.path}/$name.xml').writeAsStringSync(redact(a.body));
+      xml.writeAsStringSync(redact(a.body));
+    } else if (xml.existsSync()) {
+      // A file from an earlier capture would describe another run.
+      xml.deleteSync();
     }
   }
 

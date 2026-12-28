@@ -7,7 +7,13 @@ final class ServerProfile {
     this.storesNamesAsNfc = false,
     this.refusedNameEndings = const <String>[],
     this.hidesDotNames = false,
+    this.hasLegacyUrl = false,
   });
+
+  /// The server has a second, older WebDAV address that users paste, and the
+  /// test must run against it (`WEBDAV_TEST_LEGACY_URL`). Nextcloud's
+  /// `remote.php/webdav/` (WC3.8).
+  final bool hasLegacyUrl;
 
   /// A `Depth: 1` listing leaves out names that start with a dot, while
   /// `stat` and `download` still find them. nginx with `dav-ext`. The app's
@@ -34,7 +40,7 @@ final class ServerProfile {
 }
 
 /// Profiles by `WEBDAV_TEST_SERVER`. An unknown name (a manual run) gets the
-/// default, the strictest expectation.
+/// default: names kept as sent, none refused, dot names listed.
 const Map<String, ServerProfile> serverProfiles = <String, ServerProfile>{
   'rclone': ServerProfile(),
   'apache': ServerProfile(),
@@ -42,6 +48,7 @@ const Map<String, ServerProfile> serverProfiles = <String, ServerProfile>{
   'nextcloud': ServerProfile(
     storesNamesAsNfc: true,
     refusedNameEndings: <String>['.part'],
+    hasLegacyUrl: true,
   ),
 };
 

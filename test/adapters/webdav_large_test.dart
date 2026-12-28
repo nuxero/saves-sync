@@ -66,6 +66,7 @@ void main() {
     'a large file to and from the server with flat memory',
     () async {
       final TestServer server = TestServer.fromEnvironment()!;
+      addTearDown(server.cleanUp);
       final WebDavStorage s = await server.fresh();
       // 2.5 GiB unless WEBDAV_LARGE_MIB says otherwise (webdav-compat D9).
       final int size =

@@ -34,25 +34,51 @@ final class TestServer {
   bool get systemTrust => env['WEBDAV_TEST_SYSTEM_TRUST'] == '1';
   ServerProfile get profile => profileOf(name);
 
-  HttpClient _client() => HttpClient(
-    context: SecurityContext(withTrustedRoots: false)
-      ..setTrustedCertificates(
-        env['WEBDAV_TEST_CA'] ?? 'test/fixtures/webdav/ca.pem',
-      ),
-  );
+  SecurityContext _context() => systemTrust
+      ? SecurityContext.defaultContext
+      : (SecurityContext(withTrustedRoots: false)..setTrustedCertificates(
+          env['WEBDAV_TEST_CA'] ?? 'test/fixtures/webdav/ca.pem',
+        ));
+
+  HttpClient _client() => HttpClient(context: _context());
+
+  /// A client whose every connection goes to 127.0.0.1:[proxyPort] (the
+  /// cutting proxy), while TLS checks the certificate against the real host
+  /// and `Host` stays the real one. The URL does not change, so this works
+  /// for a server that is not on loopback too.
+  HttpClient _routedClient(int proxyPort) {
+    final HttpClient c = HttpClient();
+    c.connectionFactory =
+        (Uri uri, String? proxyHost, int? proxyPortArg) async {
+          final Future<Socket> socket =
+              Socket.connect(InternetAddress.loopbackIPv4, proxyPort).then((
+                Socket raw,
+              ) async {
+                if (uri.scheme != 'https') return raw;
+                return SecureSocket.secure(
+                  raw,
+                  host: uri.host,
+                  context: _context(),
+                );
+              });
+          return ConnectionTask.fromSocket(socket, () {});
+        };
+    return c;
+  }
+
+  final List<String> _made = <String>[];
 
   /// A storage on [url] (default: the server URL) with base path [base].
-  /// [viaPort] replaces the port, for the cutting proxy.
+  /// [viaProxy] sends every connection through the cutting proxy on that
+  /// local port.
   Future<WebDavStorage> storage({
     String? base,
     String? url,
-    int? viaPort,
+    int? viaProxy,
     String? password,
     DavLimits limits = const DavLimits(),
   }) async {
-    Uri u = Uri.parse(url ?? this.url);
-    if (viaPort != null) u = u.replace(port: viaPort);
-    final String address = u.toString();
+    final String address = url ?? this.url;
     final FakeSecretStore secrets = FakeSecretStore();
     await secrets.writePassword('r1', password ?? this.password);
     final EndpointValid e = parseWebDavEndpoint(address, base) as EndpointValid;
@@ -62,7 +88,9 @@ final class TestServer {
       remoteId: 'r1',
       secrets: secrets,
       limits: limits,
-      clientFactory: plainHttp || systemTrust ? null : _client,
+      clientFactory: viaProxy != null
+          ? () => _routedClient(viaProxy)
+          : (plainHttp || systemTrust ? null : _client),
       trust: plainHttp
           ? DavTrust.plainHttp(webDavOrigin(address)!)
           : const DavTrust.system(),
@@ -75,7 +103,21 @@ final class TestServer {
         '$prefix-${DateTime.now().microsecondsSinceEpoch}-'
         '${Random().nextInt(1 << 20)}';
     await (await storage()).createFolder(RelPath([n]));
+    _made.add(n);
     return n;
+  }
+
+  /// Deletes every folder that [freshFolder] made. Errors are ignored: the
+  /// server may be the reason a test failed.
+  Future<void> cleanUp() async {
+    final WebDavStorage s = await storage();
+    for (final String n in _made) {
+      try {
+        await s.delete(RelPath([n]));
+      } catch (_) {}
+    }
+    _made.clear();
+    s.close();
   }
 
   /// A storage on a fresh, empty base folder.

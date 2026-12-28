@@ -13,7 +13,8 @@ import 'package:save_sync/adapters/webdav_storage.dart';
 import 'package:save_sync/platform/remote_storage.dart';
 import 'package:save_sync/platform/storage_common.dart';
 
-import '../../tool/webdav_capture.dart' show captureFiles, captureFolder;
+import '../../tool/webdav_capture.dart'
+    show captureFiles, captureFolder, redactWith;
 import '../fakes/server_profiles.dart';
 import '../fakes/webdav_harness.dart';
 
@@ -28,6 +29,49 @@ void main() {
             ? dir.listSync().whereType<Directory>().toList()
             : <Directory>[]
         ..sort((Directory a, Directory b) => a.path.compareTo(b.path));
+
+  group('redaction (WC7.2)', () {
+    final Uri root = Uri.parse(
+      'https://nas.local:5006/remote.php/dav/files/alice/saves-%C3%A9%20(1)/',
+    );
+    String r(String t) => redactWith(t, root: root, cap: 'cap-1f');
+
+    test('the root path in any percent-encoding', () {
+      for (final String path in <String>[
+        '/remote.php/dav/files/alice/saves-%C3%A9%20(1)',
+        '/remote.php/dav/files/alice/saves-%c3%a9%20%281%29',
+        '/remote.php/dav/files/alice/saves-%c3%a9%20(1)',
+        '/remote%2Ephp/dav/files/%61lice/saves-%C3%A9%20(1)',
+      ]) {
+        final String out = r('<d:href>$path/cap-1f/x.sav</d:href>');
+        expect(out, '<d:href>{root}/{cap}/x.sav</d:href>', reason: path);
+        expect(out.contains('alice'), isFalse);
+      }
+    });
+
+    test('a Location with the origin, and nothing else', () {
+      expect(
+        r(
+          'https://nas.local:5006/remote.php/dav/files/alice/saves-%c3%a9%20(1)/cap-1f/d/',
+        ),
+        '{origin}{root}/{cap}/d/',
+      );
+      // Names are case-sensitive: another case is another path.
+      expect(
+        r('<d:href>/remote.php/dav/files/Alice/saves-%C3%A9%20(1)/</d:href>'),
+        contains('Alice'),
+      );
+      // A namespace that merely contains the path is left alone.
+      expect(
+        redactWith(
+          'xmlns:lp2="http://apache.org/dav/props/"',
+          root: Uri.parse('https://h/dav/'),
+          cap: 'cap-2e',
+        ),
+        'xmlns:lp2="http://apache.org/dav/props/"',
+      );
+    });
+  });
 
   test('there are captures', () {
     expect(servers, isNotEmpty, reason: 'no folders in $answersDir');
@@ -55,8 +99,14 @@ void main() {
               .replaceAll('{cap}', 'cap');
 
       test('holds no secret, host or port (WC7.2)', () {
+        // On a fresh capture in CI the password of the run is known.
+        final String pw = Platform.environment['WEBDAV_TEST_PASSWORD'] ?? '';
         for (final File f in d.listSync().whereType<File>()) {
           final String t = f.readAsStringSync();
+          if (pw.isNotEmpty) {
+            // The value itself must not be in the reason.
+            expect(t.contains(pw), isFalse, reason: 'password in ${f.path}');
+          }
           for (final String bad in <String>[
             'Authorization',
             'authorization',
@@ -135,6 +185,26 @@ void main() {
         h.server.propfindBody = load('stat-folder-slash.xml');
         final RemoteEntry? folder = await s.stat(RelPath([captureFolder]));
         expect(folder?.type, EntryType.directory);
+
+        // The folder without its slash: a 207 must parse, a redirect has
+        // no body to save.
+        final Map<String, Object?> cases =
+            (jsonDecode(File('${d.path}/summary.json').readAsStringSync())
+                    as Map<String, Object?>)['cases']!
+                as Map<String, Object?>;
+        final int noslash =
+            (cases['stat-folder-noslash']! as Map<String, Object?>)['status']!
+                as int;
+        final File noslashXml = File('${d.path}/stat-folder-noslash.xml');
+        if (noslash == 207) {
+          expect(noslashXml.existsSync(), isTrue);
+          h.server.propfindBody = load('stat-folder-noslash.xml');
+          final RemoteEntry? e = await s.stat(RelPath([captureFolder]));
+          expect(e?.type, EntryType.directory);
+        } else {
+          expect(noslash, inInclusiveRange(300, 399));
+          expect(noslashXml.existsSync(), isFalse);
+        }
 
         h.server.putFile(<String>['cap', 'cafe\u0301.sav'], <int>[1, 2, 3, 4]);
         h.server.propfindBody = load('stat-nfd-file.xml');

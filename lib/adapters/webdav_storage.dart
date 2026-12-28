@@ -318,7 +318,7 @@ final class WebDavStorage implements RemoteStorage {
     }
     if (r.status == 500) {
       await r.discard();
-      throw await _explainPut500(path);
+      throw await _explainPut500(path, cancel);
     }
     if (r.status != 200 && r.status != 201 && r.status != 204) {
       await _fail(r, 'PUT', isRoot: false);
@@ -405,17 +405,44 @@ final class WebDavStorage implements RemoteStorage {
   /// nginx answers 500 to a `PUT` into a missing folder, which would read
   /// as "try again" forever. One `PROPFIND` `Depth: 0` on the parent tells
   /// the two apart (spec webdav-compat, finding F1). A parent that exists, or
-  /// a check that fails, keeps the transient error.
-  Future<StorageException> _explainPut500(RelPath path) async {
+  /// a check that fails or runs out of time, keeps the transient error.
+  ///
+  /// The whole check, from connecting to the status line, is limited to
+  /// [DavLimits.cleanup]; the body is never read. A cancel of [cancel] ends
+  /// it at once with [StorageCancelled] (WD11.2).
+  Future<StorageException> _explainPut500(
+    RelPath path,
+    CancelToken? cancel,
+  ) async {
     final RelPath parent = path.parent ?? RelPath.root;
+    final CancelToken probe = CancelToken();
+    final Timer deadline = Timer(_http.limits.cleanup, probe.cancel);
+    if (cancel != null) {
+      unawaited(cancel.whenCancelled.then((_) => probe.cancel()));
+    }
+    int? status;
     try {
-      await _propfind(
-        parent,
-        '0',
-        collection: true,
+      final DavResponse r = await _http.send(
+        'PROPFIND',
+        _endpoint.urlFor(parent.segments, collection: true),
+        headers: const <String, String>{
+          'Depth': '0',
+          'Content-Type': 'application/xml; charset=utf-8',
+        },
+        body: utf8.encode(_propfindBody),
+        cancel: probe,
         replyTimeout: _http.limits.cleanup,
       );
-    } on _NotThere {
+      status = r.status;
+      await r.drop();
+    } catch (_) {
+      // Out of time or failed: keep the transient error, unless the caller
+      // cancelled.
+    } finally {
+      deadline.cancel();
+    }
+    if (cancel?.isCancelled ?? false) throw const StorageCancelled();
+    if (status == 404) {
       return _http.fail(
         'PUT',
         500,
@@ -423,8 +450,6 @@ final class WebDavStorage implements RemoteStorage {
             ? mapStatus(404, 'PUT', isRoot: true)
             : mapStatus(409, 'PUT', isRoot: false),
       );
-    } catch (_) {
-      // Keep the transient error.
     }
     return _http.fail('PUT', 500, mapStatus(500, 'PUT', isRoot: false));
   }

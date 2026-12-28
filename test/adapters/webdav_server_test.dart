@@ -54,6 +54,8 @@ void main() {
   final ServerProfile profile = server.profile;
 
   group('${server.name}:', () {
+    tearDownAll(server.cleanUp);
+
     remoteStorageContract(() => server.fresh());
 
     test('testRemoteStorage passes and cleans up', () async {
@@ -188,7 +190,7 @@ void main() {
         final String base = await server.freshFolder();
         final WebDavStorage cut = await server.storage(
           base: base,
-          viaPort: proxy.port,
+          viaProxy: proxy.port,
           limits: limits,
         );
         final WebDavStorage direct = await server.storage(base: base);
@@ -200,7 +202,7 @@ void main() {
           throwsA(isA<StorageNetworkError>()),
         );
         expect(w.elapsed, lessThan(const Duration(seconds: 60)));
-        expect(proxy.cuts, greaterThan(0));
+        expect(proxy.cuts, 1);
         // For the table (WC4.4), not asserted.
         final RemoteEntry? left = await direct.stat(f);
         // ignore: avoid_print
@@ -219,7 +221,7 @@ void main() {
         await direct.upload(f, generated(size), length: size);
         final WebDavStorage cut = await server.storage(
           base: base,
-          viaPort: proxy.port,
+          viaProxy: proxy.port,
           limits: limits,
         );
         proxy.cutDownstreamAfter(size ~/ 2);
@@ -229,13 +231,21 @@ void main() {
             got += c.length;
           }
         }(), throwsA(isA<StorageNetworkError>()));
+        // The body started, and the armed cut ended it.
+        expect(got, greaterThan(0));
         expect(got, lessThan(size));
+        expect(proxy.cuts, 1);
       });
     });
 
     test(
       'the legacy address works too (WC3.8)',
       () async {
+        expect(
+          server.legacyUrl,
+          isNotNull,
+          reason: 'WEBDAV_TEST_LEGACY_URL is required for ${server.name}',
+        );
         final String base = await server.freshFolder();
         final WebDavStorage s = await server.storage(
           url: server.legacyUrl,
@@ -246,7 +256,8 @@ void main() {
         expect((await s.list(RelPath(['d']))).single.size, 1);
         await s.delete(RelPath(['d']));
       },
-      skip: server.legacyUrl == null
+      // A server whose profile has a legacy address must test it (WC3.8).
+      skip: server.legacyUrl == null && !profile.hasLegacyUrl
           ? 'WEBDAV_TEST_LEGACY_URL is not set'
           : false,
     );

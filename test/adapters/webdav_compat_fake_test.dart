@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:save_sync/adapters/webdav_errors.dart';
+import 'package:save_sync/adapters/webdav_http.dart';
 import 'package:save_sync/adapters/webdav_storage.dart';
 import 'package:save_sync/platform/connection_test.dart';
 import 'package:save_sync/platform/remote_storage.dart';
@@ -142,6 +143,38 @@ void main() {
         s.upload(RelPath(['g', 'x.sav']), bytes(<int>[1]), length: 1),
         failsWith<StorageNetworkError>(),
       );
+    });
+
+    test('a cancel during the folder check ends at once', () async {
+      final WebDavStorage s = h.make(base: 'b');
+      h.server.stall('PROPFIND');
+      final CancelToken token = CancelToken();
+      Timer(const Duration(milliseconds: 200), token.cancel);
+      final Stopwatch w = Stopwatch()..start();
+      await expectLater(
+        s.upload(
+          RelPath(['nope', 'x.sav']),
+          bytes(<int>[1]),
+          length: 1,
+          cancel: token,
+        ),
+        throwsA(isA<StorageCancelled>()),
+      );
+      expect(w.elapsed, lessThan(const Duration(seconds: 1)));
+    });
+
+    test('a check that runs out of time keeps the network error', () async {
+      final WebDavStorage s = h.make(
+        base: 'b',
+        limits: const DavLimits(cleanup: Duration(milliseconds: 300)),
+      );
+      h.server.stall('PROPFIND');
+      final Stopwatch w = Stopwatch()..start();
+      await expectLater(
+        s.upload(RelPath(['nope', 'x.sav']), bytes(<int>[1]), length: 1),
+        failsWith<StorageNetworkError>(),
+      );
+      expect(w.elapsed, lessThan(const Duration(seconds: 2)));
     });
 
     test('a missing base path names the base path', () async {

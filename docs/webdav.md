@@ -6,7 +6,7 @@ How Save Sync talks to a WebDAV server (specs `webdav-remote` and `webdav-tls`).
 
 RFC 4918 `PROPFIND` (`Depth: 0` and `Depth: 1`), `MKCOL`, `PUT`, `GET`, `HEAD`, `MOVE` with `Overwrite: F`, and `DELETE`, behind HTTP Basic authentication, over HTTPS or, when the user confirmed it, plain HTTP. The app sends no other method (`COPY`, `LOCK`, `PROPPATCH` and `REPORT` are never used).
 
-Tested in CI against `rclone serve webdav`, Apache `mod_dav_fs`, nginx with `dav-ext`, and Nextcloud, and in every test run against an in-process fake server. ownCloud and Synology are checked by hand. See "Server compatibility" below for versions, settings and differences.
+Tested in CI against `rclone serve webdav`, Apache `mod_dav_fs`, nginx with `dav-ext`, and Nextcloud, and in every test run against an in-process fake server. ownCloud and Synology are to be checked by hand and have not been checked yet. See "Server compatibility" below for versions, settings and differences.
 
 ## Address and base path
 
@@ -120,7 +120,7 @@ What each server does where they differ, and what the app does about it:
 | `MKCOL` of an existing folder | 201 | 405 | 405 | 405 | checks with `PROPFIND` first |
 | `MKCOL` without `/` | 201 | 201 | 409 | 201 | always sends `/` |
 | `PUT` into a missing folder | 409 | 409 | **500** | 404 | after a 500, checks the folder and reports "not found" when it is missing |
-| `MOVE` onto an existing target, `Overwrite: F` | 412, target kept | 412 | 412 | 412 | checks the target first, then relies on 412 |
+| `MOVE` onto an existing target, `Overwrite: F` | 412, target kept | 412 | 412 | 412 | checks the target first, then relies on 412. On a server that ignores `Overwrite: F`, a target that another client creates between the check and the `MOVE` can still be replaced |
 | Names starting with `.` in a listing | listed | listed | **left out** | listed | "Test connection" fails at "list shows the new folder" |
 | Unicode form of names | as sent | as sent | as sent | **NFC** in listings | listings show the server's form; a file pushed as `e` + U+0301 is pulled as `é` |
 | Names refused | none | none | none | `*.part` (400, "forbidden file type") | "The server does not accept this file or folder name" |

@@ -125,6 +125,9 @@ final class DavResponse {
     return done.future;
   }
 
+  /// Closes the connection without reading the body.
+  Future<void> drop() => raw.listen(null).cancel();
+
   /// Releases the connection. Reads a small body to keep it reusable, and
   /// drops the connection when the body is long.
   Future<void> discard() async {

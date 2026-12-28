@@ -27,6 +27,9 @@ emit() {
   fi
 }
 log() { echo "$@" >&2; }
+# Every probe has its own limit, so a server that accepts and never answers
+# cannot hold the loop.
+probe() { curl -s --connect-timeout 5 --max-time 10 "$@"; }
 
 container="save-sync-webdav-$server"
 plain=0
@@ -72,8 +75,9 @@ case "$server" in
       "$image" >/dev/null
     log "waiting for the Nextcloud install"
     ok=0
-    for _ in $(seq 1 150); do
-      if docker exec -u www-data "$container" php /var/www/html/occ status --output=json 2>/dev/null | grep -q '"installed":true'; then ok=1; break; fi
+    end=$((SECONDS + 300))
+    while [ "$SECONDS" -lt "$end" ]; do
+      if timeout 20 docker exec -u www-data "$container" php /var/www/html/occ status --output=json 2>/dev/null | grep -q '"installed":true'; then ok=1; break; fi
       sleep 2
     done
     if [ "$ok" != 1 ]; then docker logs "$container" 2>&1 | tail -100 >&2; exit 1; fi
@@ -89,8 +93,9 @@ case "$server" in
 esac
 
 code=000
-for _ in $(seq 1 120); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$certs/ca.pem" -u "test:$pw" -X PROPFIND -H 'Depth: 0' "$url" || true)"
+end=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$end" ]; do
+  code="$(probe -o /dev/null -w '%{http_code}' --cacert "$certs/ca.pem" -u "test:$pw" -X PROPFIND -H 'Depth: 0' "$url" || true)"
   [ "$code" = 207 ] && break
   sleep 1
 done
@@ -106,5 +111,12 @@ emit WEBDAV_TEST_URL "$url"
 emit WEBDAV_TEST_USER test
 emit WEBDAV_TEST_PASSWORD "$pw"
 emit WEBDAV_TEST_SERVER_VERSION "$version"
-if [ "$plain" = 1 ]; then emit WEBDAV_TEST_PLAIN_HTTP 1; fi
-if [ -n "$legacy" ]; then emit WEBDAV_TEST_LEGACY_URL "$legacy"; fi
+# Always set, so values from a server started earlier in the same shell do
+# not carry over.
+emit WEBDAV_TEST_PLAIN_HTTP "$plain"
+if [ -n "$legacy" ]; then
+  emit WEBDAV_TEST_LEGACY_URL "$legacy"
+elif [ -z "${GITHUB_ENV:-}" ]; then
+  # An empty value would count as set; remove it instead.
+  echo "unset WEBDAV_TEST_LEGACY_URL"
+fi

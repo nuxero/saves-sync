@@ -32,7 +32,8 @@ final class CuttingProxy {
   int? _upLimit;
   int? _downLimit;
 
-  /// Connections cut so far.
+  /// Connections cut because they reached the armed byte limit. Socket
+  /// errors and normal closes are not counted.
   int cuts = 0;
 
   int get port => _server.port;
@@ -68,10 +69,6 @@ final class CuttingProxy {
     _open.add(upstream);
     bool cut = false;
     void kill() {
-      if (!cut) {
-        cut = true;
-        cuts++;
-      }
       client.destroy();
       upstream.destroy();
       _open
@@ -89,6 +86,10 @@ final class CuttingProxy {
             final int keep = max - count;
             if (keep > 0) to.add(data.sublist(0, keep));
             count = max;
+            if (!cut) {
+              cut = true;
+              cuts++;
+            }
             // Let the kept bytes reach the socket before the cut.
             to.flush().whenComplete(kill).ignore();
             sub.cancel();
@@ -100,7 +101,11 @@ final class CuttingProxy {
           sub.pause(to.flush().catchError((Object _) {}));
         },
         onDone: () {
-          to.close().ignore();
+          try {
+            to.close().ignore();
+          } catch (_) {
+            // A flush is still pending; the socket closes with its peer.
+          }
         },
         onError: (Object _) => kill(),
         cancelOnError: true,

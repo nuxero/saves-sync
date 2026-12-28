@@ -1,0 +1,15 @@
+# Debian packages as they were on 2026-12-28 (snapshot.debian.org), so a
+# rebuild of the Apache and nginx images installs the same server versions
+# as the compatibility table in docs/webdav.md names. Change the date and the
+# versions in both Dockerfiles together.
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian/20261228T000000Z
+Suites: bookworm bookworm-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: http://snapshot.debian.org/archive/debian-security/20261228T000000Z
+Suites: bookworm-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
