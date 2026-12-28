@@ -1,4 +1,5 @@
-/// Builds a [WebDavStorage] from a saved remote (spec `webdav-remote`, WD1.4).
+/// Builds a [WebDavStorage] from a saved remote (spec `webdav-remote`, WD1.4),
+/// with the trust rule the remote holds (spec `webdav-tls`, design 5.1).
 library;
 
 import 'dart:io';
@@ -10,9 +11,12 @@ import '../platform/secret_store.dart';
 import '../platform/storage_exception.dart';
 import 'webdav_http.dart';
 import 'webdav_storage.dart';
+import 'webdav_trust.dart';
 
 /// Throws [StorageOtherError] when the saved address is not valid, so a
-/// broken configuration shows a message and does not crash.
+/// broken configuration shows a message and does not crash. An `http://`
+/// remote without a confirmation is built, but every call throws
+/// [StorageTrustRequired] before it connects (WT2.3).
 WebDavStorage createWebDavStorage(
   WebDavRemote remote, {
   required SecretStore secrets,
@@ -35,5 +39,6 @@ WebDavStorage createWebDavStorage(
     log: log,
     clientFactory: clientFactory,
     limits: limits,
+    trust: DavTrust.forRemote(remote, r.endpoint),
   );
 }

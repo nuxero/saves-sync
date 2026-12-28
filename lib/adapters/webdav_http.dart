@@ -1,8 +1,9 @@
-/// The request pipeline of the WebDAV client (spec `webdav-remote`, design 5).
+/// The request pipeline of the WebDAV client (spec `webdav-remote`, design 5,
+/// and `webdav-tls`, design 5).
 ///
 /// One place that sets the authorization header, applies the time limits,
-/// follows the one allowed redirect, honors cancel, and turns `dart:io`
-/// failures into [StorageException]s. The password, the user name and the
+/// follows the one allowed redirect, honors cancel, applies the trust rule of
+/// the remote, and turns `dart:io` failures into [StorageException]s. The password, the user name and the
 /// header never leave this file.
 library;
 
@@ -10,12 +11,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../domain/models/certificate.dart';
 import '../domain/operation_log.dart';
 import '../domain/rules/webdav_endpoint.dart';
 import '../platform/secret_exception.dart';
 import '../platform/storage_common.dart';
 import '../platform/storage_exception.dart';
 import 'webdav_errors.dart';
+import 'webdav_trust.dart';
 
 /// Time limits (design 5.3). Tests pass short values.
 final class DavLimits {
@@ -59,6 +62,13 @@ final class DavWriteFailed implements Exception {
 final class DavBodyError implements Exception {
   const DavBodyError(this.error);
   final StorageOtherError error;
+}
+
+/// An error that [DavHttp.fail] already logged, passed through the outer
+/// `catch` of `send` so it is not logged twice.
+class _Logged implements Exception {
+  const _Logged(this.error);
+  final StorageException error;
 }
 
 class _TooLong implements Exception {
@@ -153,6 +163,7 @@ final class DavHttp {
     HttpClient Function()? clientFactory,
     this.limits = const DavLimits(),
     this.log,
+    this.trust = const DavTrust.system(),
   }) {
     if (username.contains(':')) {
       throw const StorageOtherError(
@@ -160,7 +171,11 @@ final class DavHttp {
         'remote.',
       );
     }
-    final HttpClient c = (clientFactory ?? HttpClient.new)();
+    final HttpClient c = createDavClient(
+      trust: trust,
+      clientFactory: clientFactory,
+      onRejected: (CertificateInfo info) => _rejected = info,
+    );
     c
       ..autoUncompress = false
       ..idleTimeout = limits.idle
@@ -175,8 +190,18 @@ final class DavHttp {
   final DavLimits limits;
   final OperationLog? log;
   final PasswordReader readPassword;
+
+  /// The trust rule of the remote (spec `webdav-tls`). Applied by the one
+  /// client below, so every request and every new connection follows it.
+  final DavTrust trust;
   late final HttpClient _client;
   Future<String>? _password;
+
+  /// The last certificate the callback refused. One slot per client, because
+  /// the callback does not know the request (design 5.4, risk 3). It is never
+  /// cleared: a certificate failure always follows a callback that wrote it,
+  /// so with overlapping handshakes every failed call still gets details.
+  CertificateInfo? _rejected;
 
   String get host => endpoint.root.host;
 
@@ -226,6 +251,7 @@ final class DavHttp {
           'method': method,
           'status': status?.toString() ?? 'none',
           'error': e.runtimeType.toString(),
+          if (e is StorageTrustRequired) 'trust': e.problem.name,
         },
       );
     }
@@ -286,6 +312,11 @@ final class DavHttp {
     void Function()? onBodyStart,
   }) async {
     cancel?.throwIfCancelled();
+    // Before the password is read and before any connection: an http://
+    // request needs the user's confirmation (R2.6, design 5.3).
+    if (url.scheme != 'https' && !_plainHttpAllowedFor(url)) {
+      throw await fail(method, null, plainHttpNotConfirmed);
+    }
     final String pw = await _getPassword();
     final String auth = 'Basic ${base64.encode(utf8.encode('$username:$pw'))}';
     final bool isPut = stream != null;
@@ -390,6 +421,18 @@ final class DavHttp {
             followSlashRedirect: false,
           );
         }
+        if (url.scheme == 'http' &&
+            const <int>{301, 302, 307, 308}.contains(resp.statusCode) &&
+            _isHttpsUpgrade(resp, url)) {
+          await out.discard();
+          throw _Logged(
+            await fail(
+              method,
+              resp.statusCode,
+              const StorageOtherError(httpsOnlyMessage),
+            ),
+          );
+        }
         return out;
       } finally {
         await cancelWatch?.cancel();
@@ -397,9 +440,40 @@ final class DavHttp {
     } catch (e) {
       if (e is DavWriteFailed || e is DavBodyError) rethrow;
       if (cancel?.isCancelled ?? false) throw const StorageCancelled();
+      if (e is _Logged) throw e.error;
+      final CertificateInfo? rejected = _rejected;
+      if (rejected != null && isCertificateVerifyFailure(e)) {
+        final DavTrust t = trust;
+        throw await fail(
+          method,
+          null,
+          certificateRejected(rejected, t is PinnedTrust ? t.pin : null),
+        );
+      }
       final StorageException mapped = mapTransportError(e, host: host);
       throw await fail(method, null, mapped);
     }
+  }
+
+  /// An `http://` request needs a [PlainHttpTrust] for its own origin, so a
+  /// confirmation never covers another server (WT2.4).
+  bool _plainHttpAllowedFor(Uri url) {
+    final DavTrust t = trust;
+    return t is PlainHttpTrust && webDavOrigin(url.toString()) == t.origin;
+  }
+
+  /// `Location` is the same host and path on `https://` (WT2.6). The request
+  /// is not repeated: switching the scheme silently would hide that the
+  /// password already went over `http://`.
+  bool _isHttpsUpgrade(HttpClientResponse resp, Uri url) {
+    final String? loc = resp.headers.value(HttpHeaders.locationHeader);
+    if (loc == null) return false;
+    final Uri? target = Uri.tryParse(loc);
+    if (target == null) return false;
+    final Uri abs = url.resolveUri(target);
+    return abs.scheme == 'https' &&
+        abs.host == url.host &&
+        (abs.path == url.path || abs.path == '${url.path}/');
   }
 
   bool _isSlashRedirect(HttpClientResponse resp, Uri url) {

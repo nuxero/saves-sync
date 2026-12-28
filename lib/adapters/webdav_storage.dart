@@ -13,6 +13,7 @@ import '../platform/storage_common.dart';
 import '../platform/storage_exception.dart';
 import 'webdav_errors.dart';
 import 'webdav_http.dart';
+import 'webdav_trust.dart';
 import 'webdav_xml.dart';
 
 const int _maxPropfindBytes = 64 * 1024 * 1024;
@@ -24,8 +25,10 @@ const String _propfindBody =
     '</d:prop></d:propfind>';
 
 final class WebDavStorage implements RemoteStorage {
-  /// [remoteId] keys the password in [secrets]. [clientFactory] is the only
-  /// place where certificate trust can be changed, for tests (WD2.3).
+  /// [remoteId] keys the password in [secrets]. [trust] is the remote's trust
+  /// rule (spec `webdav-tls`); `createWebDavStorage` builds it from the saved
+  /// remote. [clientFactory] replaces the system trust store, for tests; it
+  /// is not used for a pinned remote (WT1.3).
   WebDavStorage({
     required WebDavEndpoint endpoint,
     required String username,
@@ -34,6 +37,7 @@ final class WebDavStorage implements RemoteStorage {
     OperationLog? log,
     HttpClient Function()? clientFactory,
     DavLimits limits = const DavLimits(),
+    DavTrust trust = const DavTrust.system(),
   }) : _endpoint = endpoint,
        _log = log,
        _http = DavHttp(
@@ -43,6 +47,7 @@ final class WebDavStorage implements RemoteStorage {
          clientFactory: clientFactory,
          limits: limits,
          log: log,
+         trust: trust,
        );
 
   final WebDavEndpoint _endpoint;

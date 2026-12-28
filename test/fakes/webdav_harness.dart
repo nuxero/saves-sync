@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:save_sync/adapters/webdav_http.dart';
 import 'package:save_sync/adapters/webdav_storage.dart';
+import 'package:save_sync/adapters/webdav_trust.dart';
 import 'package:save_sync/domain/operation_log.dart';
 import 'package:save_sync/domain/rules/webdav_endpoint.dart';
 
@@ -22,10 +23,12 @@ class DavHarness {
     String cert = 'server',
     String? username,
     String? password,
+    bool plainHttp = false,
   }) async {
     final FakeWebDavServer s = await FakeWebDavServer.start(
       prefix: prefix,
       cert: cert,
+      plainHttp: plainHttp,
       username: username ?? 'alice',
       password: password ?? 'pässword:1',
     );
@@ -44,6 +47,7 @@ class DavHarness {
     String? username,
     HttpClient Function()? clientFactory,
     String? url,
+    DavTrust? trust,
   }) {
     final String b = base ?? 't-${_n++}';
     if (createBase) server.makeDir(<String>[b]);
@@ -56,6 +60,11 @@ class DavHarness {
       log: log,
       limits: limits,
       clientFactory: clientFactory ?? FakeWebDavServer.trustingClient,
+      trust:
+          trust ??
+          (server.plainHttp
+              ? DavTrust.plainHttp(webDavOrigin(server.url)!)
+              : const DavTrust.system()),
     );
   }
 

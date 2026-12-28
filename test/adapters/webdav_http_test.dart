@@ -275,23 +275,35 @@ void main() {
   });
 
   group('certificates', () {
+    // webdav-tls: a certificate the system does not trust is a question for
+    // the user, with the certificate's details, not a plain error (WT3.1).
     for (final (String cert, String why) in <(String, String)>[
       ('other_server', 'signed by an authority the client does not trust'),
       ('expired_server', 'expired'),
       ('wrong_host_server', 'for another host name'),
     ]) {
-      test('a certificate $why is StorageOtherError, not retryable', () async {
+      test('a certificate $why asks for trust, not retryable', () async {
         final DavHarness h = await DavHarness.start(cert: cert);
         addTearDown(h.close);
         final WebDavStorage s = h.make(base: 'b');
         await expectLater(
           s.list(RelPath.root),
           throwsA(
-            isA<StorageOtherError>().having(
-              (e) => e.message,
-              'message',
-              contains('certificate'),
-            ),
+            isA<StorageTrustRequired>()
+                .having(
+                  (e) => e.problem,
+                  'problem',
+                  TrustProblem.certificateUntrusted,
+                )
+                .having(
+                  (e) => e.presented?.sha256,
+                  'fingerprint',
+                  File('${FakeWebDavServer.fixtureDir}/$cert.sha256')
+                      .readAsStringSync()
+                      .trim(),
+                )
+                .having((e) => e.pinned, 'pinned', isNull)
+                .having((e) => e.message, 'message', contains('certificate')),
           ),
         );
         expect(h.server.requests, isEmpty);
@@ -304,8 +316,23 @@ void main() {
       final WebDavStorage s = h.make(base: 'b', clientFactory: HttpClient.new);
       await expectLater(
         s.list(RelPath.root),
-        throwsA(isA<StorageOtherError>()),
+        throwsA(
+          isA<StorageTrustRequired>().having(
+            (e) => e.presented?.issuer,
+            'issuer',
+            '/CN=Save Sync test CA',
+          ),
+        ),
       );
+    });
+
+    test('a certificate failure without a captured certificate keeps the '
+        'webdav-remote mapping', () {
+      final StorageException e = mapTransportError(
+        const HandshakeException('CERTIFICATE_VERIFY_FAILED: whatever'),
+        host: 'h',
+      );
+      expect(e, isA<StorageOtherError>());
     });
   });
 

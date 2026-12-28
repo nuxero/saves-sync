@@ -1,5 +1,6 @@
 /// Server URL and base path rules for WebDAV remotes (spec `webdav-remote`,
-/// design 4). Pure functions, so the remote form can reuse them (R2.3).
+/// design 4, and `webdav-tls`, design 4.1). Pure functions, so the remote form
+/// can reuse them (R2.3).
 library;
 
 import 'dart:convert';
@@ -9,14 +10,21 @@ import 'package:meta/meta.dart';
 /// A checked server address and base path.
 @immutable
 final class WebDavEndpoint {
-  /// `https://host[:port]/path/`. The path is kept as the user typed it,
-  /// percent-encoding included, and always ends with `/`.
+  /// `https://host[:port]/path/` or `http://…`. The path is kept as the user
+  /// typed it, percent-encoding included, and always ends with `/`.
   final Uri root;
 
   /// Decoded base path segments. Plain text, never percent-encoded.
   final List<String> basePath;
 
   const WebDavEndpoint._(this.root, this.basePath);
+
+  /// The address is `http://`: the password and the data travel unencrypted.
+  /// The remote must hold a confirmation before anything is sent (R2.6).
+  bool get isPlainHttp => root.scheme == 'http';
+
+  /// `scheme://host:port` of [root] (see [webDavOrigin]).
+  String get origin => _originOf(root);
 
   /// Decoded segments of the root path, followed by the base path. Used to
   /// compare the `href`s of a PROPFIND answer with the request.
@@ -81,15 +89,15 @@ EndpointResult parseWebDavEndpoint(String url, String? basePath) {
   if (schemeEnd < 0) {
     return const EndpointInvalid(
       'The address must start with https://, for example '
-      'https://dav.example.com.',
+      'https://dav.example.com (or http:// for a server without encryption).',
     );
   }
   final String scheme = text.substring(0, schemeEnd).toLowerCase();
-  if (scheme == 'http') {
-    return const EndpointInvalid('Use an address that starts with https://.');
-  }
-  if (scheme != 'https') {
-    return const EndpointInvalid('The address must start with https://.');
+  if (scheme != 'https' && scheme != 'http') {
+    return const EndpointInvalid(
+      'The address must start with https:// (or http:// for a server '
+      'without encryption).',
+    );
   }
   final Uri? uri = Uri.tryParse(text);
   if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
@@ -138,8 +146,28 @@ EndpointResult parseWebDavEndpoint(String url, String? basePath) {
     }
   }
   return EndpointValid(
-    WebDavEndpoint._(Uri.parse('https://${uri.authority}$path'), base),
+    WebDavEndpoint._(Uri.parse('$scheme://${uri.authority}$path'), base),
   );
+}
+
+/// `scheme://host:port` of a server address: scheme and host in lower case,
+/// the default port (443, 80) written out, an IPv6 host in brackets. Null when
+/// [url] is not an `https://` or `http://` address with a host.
+///
+/// A confirmation of `http://` and a pinned certificate count only while the
+/// remote's address keeps this origin (spec `webdav-tls`, decision D4).
+String? webDavOrigin(String url) {
+  final Uri? u = Uri.tryParse(url.trim());
+  if (u == null || u.host.isEmpty) return null;
+  final String scheme = u.scheme.toLowerCase();
+  if (scheme != 'https' && scheme != 'http') return null;
+  return _originOf(u);
+}
+
+String _originOf(Uri u) {
+  final String host = u.host.toLowerCase();
+  final String h = host.contains(':') ? '[$host]' : host;
+  return '${u.scheme.toLowerCase()}://$h:${u.port}';
 }
 
 /// Encodes one name as one URL path segment: every byte except

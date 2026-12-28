@@ -51,4 +51,8 @@ Android folder access is Kotlin code in `android/app/src/main/kotlin/dev/hectorz
 
 WebDAV: `docs/webdav.md` describes what the app sends, the URL and base path rules, errors and retries. The client is a thin layer on `dart:io` `HttpClient` with the `xml` package for PROPFIND answers. Tests run an in-process HTTPS server; CI also runs `rclone serve webdav` (job `webdav-rclone`), and `test/fixtures/webdav/` holds a test certificate authority made by `tool/make_webdav_test_certs.py`. Manual checks are in `docs/manual-tests/webdav-remote.md`.
 
+WebDAV trust (spec `webdav-tls`): `http://` remotes need a saved confirmation, and a certificate the system does not trust can be pinned per remote by its SHA-256 fingerprint (`docs/webdav.md`, "Plain HTTP" and "Certificates the system does not trust"). The rule lives in `lib/adapters/webdav_trust.dart`; certificate values are in `lib/domain/models/certificate.dart`. CI job `webdav-tls` tests it against `rclone` with self-signed fixtures. Manual checks are in `docs/manual-tests/webdav-tls.md`.
+
+Config migrations live in `lib/data/config_migrations.dart`. Every new persisted field adds a step there and bumps `JsonConfigRepository.currentSchemaVersion` (now 2); the file before a migration is kept as `config.json.v<n>.bak`.
+
 Config (`config.json`) and the operation log (`operations.log`, capped under 1 MB) are stored in the platform's app data folder, which survives app updates. Passwords never enter `config.json` or `operations.log`. On Linux the same folder can hold the encrypted password fallback (`secrets.enc`, `secrets.key`), listed in `docs/secrets.md` with the other files an export must skip. See `docs/logging.md` for the rules on what must never be logged.
