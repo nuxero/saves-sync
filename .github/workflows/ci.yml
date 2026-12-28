@@ -128,6 +128,31 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/rclone.log"
 
+  webdav-tls:
+    name: WebDAV trust rules against rclone
+    needs: check
+    runs-on: ubuntu-latest
+    env:
+      # Not named RCLONE_*: rclone reads every RCLONE_* variable as a flag.
+      WEBDAV_RCLONE_RELEASE: "1.68.2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: Download rclone
+        run: |
+          curl -fsSL -o rclone.zip "https://downloads.rclone.org/v${WEBDAV_RCLONE_RELEASE}/rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64.zip"
+          unzip -q rclone.zip
+          echo "WEBDAV_RCLONE_BIN=$PWD/rclone-v${WEBDAV_RCLONE_RELEASE}-linux-amd64/rclone" >> "$GITHUB_ENV"
+      # The test starts rclone itself: with a self-signed certificate, again
+      # with the renewed one on the same port, and over plain HTTP.
+      - name: Self-signed, pinned, changed and plain HTTP
+        run: flutter test test/adapters/webdav_tls_rclone_test.dart
+
   build-linux:
     name: Linux debug build
     needs: check

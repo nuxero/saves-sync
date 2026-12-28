@@ -28,6 +28,7 @@ test/
   adapters/webdav_tls_rclone_test.dart   # NEW: runs only when WEBDAV_RCLONE_BIN is set (CI job webdav-tls)
   data/config_migrations_test.dart       # NEW
   domain/certificate_test.dart           # NEW
+  adapters/webdav_certificate_info_test.dart   # NEW: certificateInfoOf against the Python fingerprints
 tool/make_webdav_test_certs.py           # + self-signed fixtures and fingerprints
 spike/                                   # under .kiro/specs/webdav-tls/, section 11 point 1
 docs/webdav.md, docs/manual-tests/webdav-tls.md
@@ -315,7 +316,7 @@ No fingerprint, subject, issuer, host or URL (WT6.2). The fingerprint is not sec
 | `self_signed_expired.pem/.key` | self-signed, expired in 2021 |
 | `*.sha256` | the SHA-256 of each DER, 64 lower-case hex, one line, from Python's `hashlib` |
 
-`certificate_test.dart` compares `certificateInfoOf` on each fixture with its `.sha256` file, so the Dart hash is checked against a second implementation (WT7.1). The script must be run again with only the new files written: the existing fixtures are used by `webdav-remote` tests and the `webdav-rclone` job. A `--only self_signed` switch does that.
+`webdav_certificate_info_test.dart` compares `certificateInfoOf` on each fixture with its `.sha256` file, so the Dart hash is checked against a second implementation (WT7.1). The script must be run again with only the new files written: the existing fixtures are used by `webdav-remote` tests and the `webdav-rclone` job. A `--only self_signed` switch does that.
 
 ### 9.2 Fake server
 
@@ -328,14 +329,15 @@ For "no byte reaches the server" (WT2.4) the test uses a raw `ServerSocket` on l
 | Test | File |
 |---|---|
 | Endpoint rules: `http://` valid with `isPlainHttp`, other schemes, `webDavOrigin` (case, default ports 80 and 443, IPv6, explicit port) | `webdav_endpoint_test.dart` |
-| `formatFingerprint`, `CertificateInfo` from each fixture equals its `.sha256`, `selfSigned`, `isExpiredAt` | `certificate_test.dart` |
+| `formatFingerprint`, `CertificateInfo`, `CertificatePin` JSON, `selfSigned`, `isExpiredAt` | `certificate_test.dart` |
+| `certificateInfoOf` of each fixture, as `dart:io` presents it, equals its `.sha256` | `webdav_certificate_info_test.dart` |
 | `WebDavRemote` JSON round trip with and without the fields; `plainHttpConfirmed` and `activePin` for matching and other origins; `copyWith(url:)` keeps the fields for a path change and drops them for host, port or scheme; `trustCertificate` on `http://` throws | `models_test.dart` |
 | Migration: v1 with WebDAV and storage folder remotes, every field kept, `.v1.bak` written; v2 round trip; a v1 repository refuses v2; odd shapes unchanged; a migrated file with a bad field goes to `.corrupt-` | `config_migrations_test.dart`, `json_config_repository_test.dart` |
 | No pin, `self_signed`: `certificateUntrusted`, presented fingerprint and subject match the fixture, the server recorded no request | `webdav_tls_test.dart` |
 | Pin `self_signed`: `remoteStorageContract` passes; `testRemoteStorage` passes | same |
 | Pin `self_signed`, server `self_signed_renewed`: `certificateChanged` with both certificates, on every following call | same |
 | Pin `self_signed`, a few calls, `restart(cert: 'self_signed_renewed')`, next call: `certificateChanged` (a new connection of a client that worked) | same |
-| Pin `self_signed`, a `PUT` of a generated 50 MiB stream and a `GET` of it, with a restart before the upload: the `PUT` fails with `certificateChanged`, no cleanup `DELETE` reaches the server | same |
+| Pin `self_signed`, a 20 MiB `PUT` and `GET` over the pinned connection; after a restart with `self_signed_renewed`, a 5 MiB `PUT` fails with `certificateChanged` and no request (no cleanup `DELETE`) reaches the server | same |
 | Pin `self_signed`, server `server` (trusted by the test CA through `clientFactory`): `certificateChanged`, and the factory was not called | same |
 | Pin for another origin: ignored, system trust applies (`certificateUntrusted`) | same |
 | Pin `self_signed_expired`, server `self_signed_expired`: works (D2) | same |
@@ -387,3 +389,25 @@ The prompt asks for "a WebDAV container". As in `webdav-remote`, the `rclone` bi
 6. **Partial snapshots after a mid-push change** (section 6) are left on the server, because every request to it is refused. That is correct: the app cannot know the server is still the same one.
 7. **No Android automation.** The instrumented tests cannot reach the fixture files and a loopback server as easily as the Linux tests. The manual test covers Android.
 8. **Not included:** client certificates, importing a CA, trusting one certificate for several remotes, SPKI pinning (D3), detecting the reason for a certificate failure (D6), and HSTS-like upgrading of `http://` to `https://` (5.5).
+
+## 12. Results of the build
+
+Measured in the authoring sandbox (Flutter 3.50.4, Dart 3.14.4, Linux x86_64, loopback, `rclone` 1.68.2 from its release zip, Python `cryptography` 51 for the fixtures):
+
+| Check | Result |
+|---|---|
+| Spike (section 11, point 1) | callback gets the leaf; strict pin through `withTrustedRoots: false` works |
+| `certificateInfoOf` against the Python fingerprints | 7 of 7 fixtures |
+| Contract suite, fake server, pinned `self_signed` | passes |
+| Contract suite, fake server, confirmed `http://` | passes |
+| `webdav_tls_rclone_test.dart` against `rclone` (self-signed, pinned contract, renewed certificate after restart, plain HTTP with and without confirmation) | 47 of 47 |
+| `webdav_rclone_test.dart` (webdav-remote, unchanged trust path) | 24 of 24 |
+| Leak test, extended to plain HTTP, pinned and the three problems | passes; a mutation that logged the subject made it fail |
+| Whole suite | 1427 pass, 58 skipped; `dart format` and `flutter analyze --fatal-infos` clean |
+
+One test fails in this sandbox and also failed before this spec's changes: `operation_log_test.dart` "stays under 1 MB across 10,000 appends" times out at 30 seconds on the sandbox's slow disk. It is not related to this spec.
+
+Findings during the build: the first version of the callback compared the connection with the endpoint's host and port, so a pin saved for another port of the same host was accepted; it now compares with the pin's own origin (test "the pin is bound to the port it was given for"). A redirect error raised inside `send` would have been logged twice by the outer `catch`; it is passed through as already logged.
+
+Not run: the GitHub Actions jobs, the 2.5 GiB `large` tests of `webdav-remote` (the system-trust path they use is unchanged), Android, a real Synology or Nextcloud, and `docs/manual-tests/webdav-tls.md`. D2 (expired pins) is still open for the owner.
+

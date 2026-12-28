@@ -19,7 +19,7 @@ Change the password in the remote's settings to a wrong one. "Test connection" m
 
 ## 3. Certificate the system does not trust
 
-Point the remote at a server with a self-signed certificate (for example `rclone serve webdav` with `--cert` and `--key` made with `openssl req -x509`). Expect "The server's certificate is not trusted" and no retries.
+Point the remote at a server with a self-signed certificate (for example `rclone serve webdav` with `--cert` and `--key` made with `openssl req -x509`). Since `webdav-tls` the app reports the certificate and asks whether to trust it, and does not retry. The trust checks are in `docs/manual-tests/webdav-tls.md`.
 
 ## 4. An address that moves
 
