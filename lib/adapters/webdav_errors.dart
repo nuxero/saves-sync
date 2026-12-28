@@ -18,6 +18,11 @@ const String _noSpace =
 const String _notDav =
     'The server does not support WebDAV at this address. '
     'Check the URL of the remote.';
+
+/// The server refused a file or folder name (WC3.11).
+const String nameRefusedMessage =
+    'The server does not accept this file or folder name. '
+    "Rename it, or check the server's rules for names.";
 const String _busy =
     'The server is busy or had a problem. Try again in a moment.';
 
@@ -61,6 +66,13 @@ StorageException mapStatus(int status, String method, {required bool isRoot}) {
     return const StorageNotFound(
       'The folder to put this in does not exist on the server.',
     );
+  }
+  // Our PUT, MKCOL and MOVE requests are well formed, so a 400 to them is
+  // about the name: Nextcloud refuses `*.part` and other forbidden names
+  // this way (spec webdav-compat, WC3.11).
+  if (status == 400 &&
+      (method == 'PUT' || method == 'MKCOL' || method == 'MOVE')) {
+    return const StorageOtherError(nameRefusedMessage);
   }
   if (status == 412 && method == 'MOVE') {
     return const StorageAlreadyExists(

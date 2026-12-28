@@ -1,0 +1,83 @@
+{
+  "server": "nginx",
+  "version": "nginx/1.22.1 (Debian nginx-light), dav-ext 3.0.0",
+  "cases": {
+    "put-layout": {
+      "file.sav": 201,
+      "empty.sav": 201,
+      "a b#c%d (e) 'f' &g;h=@i:j+k~.sav": 201,
+      "café.sav": 201,
+      "save 😀.sav": 201,
+      "game.part": 201
+    },
+    "mkcol-sub": {
+      "status": 201
+    },
+    "list": {
+      "status": 207
+    },
+    "stat-folder-slash": {
+      "status": 207
+    },
+    "stat-folder-noslash": {
+      "status": 207
+    },
+    "stat-file": {
+      "status": 207
+    },
+    "stat-nfd-file": {
+      "status": 207
+    },
+    "stat-missing": {
+      "status": 404
+    },
+    "mkcol-exists": {
+      "status": 405
+    },
+    "mkcol-noslash": {
+      "status": 409
+    },
+    "mkcol-noparent": {
+      "status": 409
+    },
+    "move-exists-file": {
+      "status": 412,
+      "targetSizeAfter": 9,
+      "targetSizeBefore": 9
+    },
+    "move-exists-folder": {
+      "status": 412,
+      "sourceStillThere": true
+    },
+    "move-folder-noslash": {
+      "status": 400
+    },
+    "delete-folder-noslash": {
+      "status": 409
+    },
+    "put-chunked": {
+      "status": 201,
+      "storedSize": 1048576
+    },
+    "put-noparent": {
+      "status": 500
+    },
+    "get-folder": {
+      "status": 301,
+      "location": "{origin}{root}/{cap}/target-dir/"
+    },
+    "head-file": {
+      "status": 200,
+      "contentLength": 9
+    },
+    "options": {
+      "status": 200,
+      "dav": "1",
+      "allow": "GET,HEAD,PUT,DELETE,MKCOL,COPY,MOVE,PROPFIND,OPTIONS,LOCK,UNLOCK"
+    },
+    "cleanup": {
+      "status": 204
+    }
+  },
+  "serverHeader": "nginx/1.22.1"
+}

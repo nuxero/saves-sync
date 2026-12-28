@@ -482,10 +482,24 @@ final class DavHttp {
     final Uri? target = Uri.tryParse(loc);
     if (target == null) return false;
     final Uri abs = url.resolveUri(target);
-    return abs.scheme == url.scheme &&
-        abs.host == url.host &&
-        abs.port == url.port &&
-        abs.path == '${url.path}/' &&
-        !abs.hasQuery;
+    if (abs.scheme != url.scheme ||
+        abs.host != url.host ||
+        abs.port != url.port ||
+        abs.hasQuery ||
+        !abs.path.endsWith('/') ||
+        url.path.endsWith('/')) {
+      return false;
+    }
+    // Compared by decoded segments, not as strings: Apache writes the
+    // `Location` with lower-case hex and `(` `)` unencoded, while the client
+    // encodes them (spec webdav-compat, D4).
+    final List<String>? want = decodeHref(url.path);
+    final List<String>? got = decodeHref(abs.path);
+    if (want == null || got == null) return false;
+    if (got.length != want.length) return false;
+    for (int i = 0; i < want.length; i++) {
+      if (got[i] != want[i]) return false;
+    }
+    return true;
   }
 }

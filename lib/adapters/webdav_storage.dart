@@ -316,6 +316,10 @@ final class WebDavStorage implements RemoteStorage {
       if (bodyStarted) await _removeIncomplete(path);
       rethrow;
     }
+    if (r.status == 500) {
+      await r.discard();
+      throw await _explainPut500(path);
+    }
     if (r.status != 200 && r.status != 201 && r.status != 204) {
       await _fail(r, 'PUT', isRoot: false);
     }
@@ -396,6 +400,33 @@ final class WebDavStorage implements RemoteStorage {
       // Keep the network error.
     }
     return _http.fail('PUT', null, w.error);
+  }
+
+  /// nginx answers 500 to a `PUT` into a missing folder, which would read
+  /// as "try again" forever. One `PROPFIND` `Depth: 0` on the parent tells
+  /// the two apart (spec webdav-compat, finding F1). A parent that exists, or
+  /// a check that fails, keeps the transient error.
+  Future<StorageException> _explainPut500(RelPath path) async {
+    final RelPath parent = path.parent ?? RelPath.root;
+    try {
+      await _propfind(
+        parent,
+        '0',
+        collection: true,
+        replyTimeout: _http.limits.cleanup,
+      );
+    } on _NotThere {
+      return _http.fail(
+        'PUT',
+        500,
+        parent.isRoot
+            ? mapStatus(404, 'PUT', isRoot: true)
+            : mapStatus(409, 'PUT', isRoot: false),
+      );
+    } catch (_) {
+      // Keep the transient error.
+    }
+    return _http.fail('PUT', 500, mapStatus(500, 'PUT', isRoot: false));
   }
 
   Future<void> _checkStoredSize(
@@ -562,6 +593,15 @@ final class WebDavStorage implements RemoteStorage {
         'MOVE',
         404,
         mapStatus(404, 'MOVE', isRoot: false),
+      );
+    }
+    // Do not rely on `Overwrite: F` alone: a server that ignores it would
+    // replace an existing snapshot (R4.7; spec webdav-compat, D3).
+    if (await stat(to, cancel: cancel) != null) {
+      throw await _http.fail(
+        'MOVE',
+        null,
+        mapStatus(412, 'MOVE', isRoot: false),
       );
     }
     final bool dir = src.type == EntryType.directory;
