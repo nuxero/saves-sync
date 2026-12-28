@@ -5,10 +5,11 @@
 #   tool/webdav-servers/start.sh rclone|apache|nginx|nextcloud
 #
 # On GitHub Actions the variables go to $GITHUB_ENV; elsewhere the script
-# prints `export` lines. Check that it worked before you use them, or a
-# failed start leaves the variables of an earlier server in place:
+# prints `export` lines. Chain the tests on a successful start, or a failed
+# start leaves the variables of an earlier server in place for them:
 #
-#   vars="$(tool/webdav-servers/start.sh apache)" && eval "$vars"
+#   vars="$(tool/webdav-servers/start.sh apache)" && eval "$vars" \
+#     && flutter test test/adapters/webdav_server_test.dart
 # Needs Docker for apache, nginx and nextcloud, and curl.
 # Stop the server with tool/webdav-servers/stop.sh.
 set -euo pipefail
