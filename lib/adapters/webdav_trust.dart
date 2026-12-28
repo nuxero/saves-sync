@@ -22,8 +22,9 @@ sealed class DavTrust {
   /// `https://`, only this certificate (decision D1).
   factory DavTrust.pinned(CertificatePin pin) = PinnedTrust;
 
-  /// A confirmed `http://` address (R2.6).
-  const factory DavTrust.plainHttp() = PlainHttpTrust;
+  /// A confirmed `http://` address (R2.6). [origin] is the confirmed
+  /// `http://host:port`; requests to any other origin are refused.
+  const factory DavTrust.plainHttp(String origin) = PlainHttpTrust;
 
   /// The rule for [remote]. An `http://` address without a confirmation gets
   /// [SystemTrust], which the request pipeline refuses for `http://` before
@@ -32,7 +33,7 @@ sealed class DavTrust {
     if (endpoint.isPlainHttp) {
       return remote.plainHttpConfirmed &&
               remote.plainHttpConfirmedFor == endpoint.origin
-          ? const DavTrust.plainHttp()
+          ? DavTrust.plainHttp(endpoint.origin)
           : const DavTrust.system();
     }
     final CertificatePin? pin = remote.activePin;
@@ -53,7 +54,10 @@ final class PinnedTrust extends DavTrust {
 }
 
 final class PlainHttpTrust extends DavTrust {
-  const PlainHttpTrust();
+  const PlainHttpTrust(this.origin);
+
+  /// `http://host:port` the user confirmed (see `webDavOrigin`).
+  final String origin;
 }
 
 String _hex(List<int> bytes) {

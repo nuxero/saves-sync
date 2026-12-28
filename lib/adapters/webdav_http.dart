@@ -198,7 +198,9 @@ final class DavHttp {
   Future<String>? _password;
 
   /// The last certificate the callback refused. One slot per client, because
-  /// the callback does not know the request (design 5.4, risk 3).
+  /// the callback does not know the request (design 5.4, risk 3). It is never
+  /// cleared: a certificate failure always follows a callback that wrote it,
+  /// so with overlapping handshakes every failed call still gets details.
   CertificateInfo? _rejected;
 
   String get host => endpoint.root.host;
@@ -312,7 +314,7 @@ final class DavHttp {
     cancel?.throwIfCancelled();
     // Before the password is read and before any connection: an http://
     // request needs the user's confirmation (R2.6, design 5.3).
-    if (url.scheme != 'https' && trust is! PlainHttpTrust) {
+    if (url.scheme != 'https' && !_plainHttpAllowedFor(url)) {
       throw await fail(method, null, plainHttpNotConfirmed);
     }
     final String pw = await _getPassword();
@@ -441,7 +443,6 @@ final class DavHttp {
       if (e is _Logged) throw e.error;
       final CertificateInfo? rejected = _rejected;
       if (rejected != null && isCertificateVerifyFailure(e)) {
-        _rejected = null;
         final DavTrust t = trust;
         throw await fail(
           method,
@@ -452,6 +453,13 @@ final class DavHttp {
       final StorageException mapped = mapTransportError(e, host: host);
       throw await fail(method, null, mapped);
     }
+  }
+
+  /// An `http://` request needs a [PlainHttpTrust] for its own origin, so a
+  /// confirmation never covers another server (WT2.4).
+  bool _plainHttpAllowedFor(Uri url) {
+    final DavTrust t = trust;
+    return t is PlainHttpTrust && webDavOrigin(url.toString()) == t.origin;
   }
 
   /// `Location` is the same host and path on `https://` (WT2.6). The request

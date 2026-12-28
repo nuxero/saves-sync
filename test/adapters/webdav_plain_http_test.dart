@@ -149,6 +149,52 @@ void main() {
       expect(accepted, 0);
     });
 
+    test('a plain HTTP trust for another origin is refused before it '
+        'connects (review)', () async {
+      final WebDavEndpoint e =
+          (parseWebDavEndpoint(url(), null) as EndpointValid).endpoint;
+      final DavHttp http = DavHttp(
+        endpoint: e,
+        username: 'u',
+        readPassword: () async => 'pw',
+        trust: DavTrust.plainHttp('http://127.0.0.1:${socket.port + 1}'),
+      );
+      addTearDown(http.close);
+      await expectLater(
+        http.send('PROPFIND', Uri.parse('${url()}/')),
+        throwsA(notConfirmed),
+      );
+      final _CountingStore secrets = _CountingStore();
+      await secrets.writePassword('r1', 'pw');
+      final WebDavStorage s = WebDavStorage(
+        endpoint: e,
+        username: 'u',
+        remoteId: 'r1',
+        secrets: secrets,
+        trust: const DavTrust.plainHttp('http://other.example:80'),
+      );
+      expect(await everyOperation(s), everyElement(notConfirmed));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(accepted, 0);
+      expect(secrets.reads, 0);
+    });
+
+    test('a plain HTTP trust for the same origin is accepted', () {
+      final WebDavEndpoint e =
+          (parseWebDavEndpoint(url(), null) as EndpointValid).endpoint;
+      final DavTrust t = DavTrust.forRemote(
+        WebDavRemote(
+          id: 'r',
+          name: 'n',
+          url: url(),
+          username: 'u',
+        ).confirmPlainHttp(),
+        e,
+      );
+      expect(t, isA<PlainHttpTrust>());
+      expect((t as PlainHttpTrust).origin, e.origin);
+    });
+
     test('the refusal is logged with the trust problem', () async {
       final InMemoryOperationLog log = InMemoryOperationLog();
       final WebDavStorage s = createWebDavStorage(

@@ -63,7 +63,7 @@ class DavHarness {
       trust:
           trust ??
           (server.plainHttp
-              ? const DavTrust.plainHttp()
+              ? DavTrust.plainHttp(webDavOrigin(server.url)!)
               : const DavTrust.system()),
     );
   }

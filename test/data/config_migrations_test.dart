@@ -182,4 +182,66 @@ void main() {
       expect(jsonEncode(doc), before);
     });
   });
+
+  test('another instance writing version 2 between the read and the backup '
+      'does not spoil the backup (review)', () async {
+    cfg().writeAsStringSync(v1File);
+    final String v2 = jsonEncode(<String, Object?>{
+      'schemaVersion': 2,
+      'device': <String, Object?>{'deviceName': 'other'},
+    });
+    final _RaceOverrides o = _RaceOverrides(cfg().path, v2);
+    final AppConfig c = await IOOverrides.runWithIOOverrides(
+      () => JsonConfigRepository(dir).load(),
+      o,
+    );
+    expect(o.fired, isTrue);
+    expect(c.device.deviceName, 'deck');
+    expect(File('${dir.path}/config.json.v1.bak').readAsStringSync(), v1File);
+  });
+}
+
+/// The first read of [path] returns its content and then writes [after] to
+/// it, as a second app instance that migrated in between would.
+final class _RaceOverrides extends IOOverrides {
+  _RaceOverrides(this.path, this.after);
+  final String path;
+  final String after;
+  bool fired = false;
+
+  @override
+  File createFile(String p) {
+    final File real = super.createFile(p);
+    if (p != path || fired) return real;
+    return _RacingFile(real, () {
+      fired = true;
+      real.writeAsStringSync(after);
+    });
+  }
+}
+
+final class _RacingFile implements File {
+  _RacingFile(this._real, this._afterRead);
+  final File _real;
+  final void Function() _afterRead;
+
+  @override
+  String get path => _real.path;
+
+  @override
+  Future<bool> exists() => _real.exists();
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async {
+    final String text = await _real.readAsString(encoding: encoding);
+    _afterRead();
+    return text;
+  }
+
+  @override
+  Future<File> copy(String newPath) => _real.copy(newPath);
+
+  @override
+  dynamic noSuchMethod(Invocation i) =>
+      throw UnimplementedError('_RacingFile: ${i.memberName}');
 }

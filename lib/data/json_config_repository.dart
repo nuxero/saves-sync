@@ -69,8 +69,10 @@ class JsonConfigRepository implements ConfigRepository {
 
     Map<String, Object?> doc;
     int version;
+    final String text;
     try {
-      final Object? decoded = jsonDecode(await file.readAsString());
+      text = await file.readAsString();
+      final Object? decoded = jsonDecode(text);
       doc = asObject(decoded, 'config');
       final Object? v = doc['schemaVersion'];
       if (v is! int || v < 1) {
@@ -88,7 +90,10 @@ class JsonConfigRepository implements ConfigRepository {
     }
 
     if (version < schemaVersion) {
-      await file.copy('${directory.path}/$fileName.v$version.bak');
+      // From the text that was read, not a copy of the file: another instance
+      // may have written a newer version since (webdav-tls review).
+      await File('${directory.path}/$fileName.v$version.bak')
+          .writeAsString(text, flush: true);
       while (version < schemaVersion) {
         final ConfigMigration? step = migrations[version];
         if (step == null) {

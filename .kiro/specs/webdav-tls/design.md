@@ -98,7 +98,7 @@ Pinning the public key (SPKI) would survive a renewal that keeps the key. `dart:
 
 ### 3.4 Decision D4: confirmations are bound to the origin
 
-Both new fields store the origin (`scheme://host:port`, host in lower case, port always written) they were given for. They count only while the remote's URL has that origin, and `copyWith(url: …)` drops them when it changes. So editing the address of a confirmed `http://` remote to another host asks again, and a pin never follows the remote to another server. Changing only the path or the base path keeps them: same server.
+Both new fields store the origin (`scheme://host:port`, host in lower case, port always written) they were given for. They count only while the remote's URL has that origin, and `copyWith(url: …)` keeps them only when the old and the new address have the same origin and it is the one they were given for, so an edit never makes a stale field (one for another origin, from a hand-edited file) active. So editing the address of a confirmed `http://` remote to another host asks again, and a pin never follows the remote to another server. Changing only the path or the base path keeps them: same server.
 
 ### 3.5 Decision D5: SHA-256 from the existing `cryptography` package
 
@@ -195,12 +195,12 @@ Only public data is saved (WT5.6). The existing "no `password` key in the file" 
 final class DavTrust {
   const DavTrust.system();                       // https, system roots
   const DavTrust.pinned(CertificatePin pin);     // https, only this certificate
-  const DavTrust.plainHttp();                    // confirmed http://
+  const DavTrust.plainHttp(String origin);       // confirmed http://, for this origin only
   static DavTrust forRemote(WebDavRemote r, WebDavEndpoint e);
 }
 ```
 
-`forRemote`: `http://` and `plainHttpConfirmed` gives `plainHttp`; `http://` without it gives `system`, which the guard of 5.3 refuses; `https://` with `activePin` gives `pinned`; otherwise `system`. `createWebDavStorage` calls it and passes the result to `WebDavStorage`, which passes it to `DavHttp`. The default of the `WebDavStorage` and `DavHttp` constructors is `DavTrust.system()`, so the existing tests keep working.
+`forRemote`: `http://` and `plainHttpConfirmed` gives `plainHttp(endpoint.origin)`; `http://` without it gives `system`, which the guard of 5.3 refuses; `https://` with `activePin` gives `pinned`; otherwise `system`. `createWebDavStorage` calls it and passes the result to `WebDavStorage`, which passes it to `DavHttp`. The default of the `WebDavStorage` and `DavHttp` constructors is `DavTrust.system()`, so the existing tests keep working.
 
 ### 5.2 Client and callback
 
@@ -231,10 +231,10 @@ Which certificate the callback receives: on Linux and Android, `dart:io` calls t
 In `DavHttp.send`, after the cancel check and before the password is read:
 
 ```
-if (url.scheme == 'http' && trust is! plainHttp) throw StorageTrustRequired(plainHttpNotConfirmed)
+if (url.scheme == 'http' && !(trust is plainHttp && origin(url) == trust.origin)) throw StorageTrustRequired(plainHttpNotConfirmed)
 ```
 
-The check is on the request URL, not only on the endpoint, so a URL built anywhere else is covered too. Since it comes before `openUrl`, no connection is opened (WT2.3, WT2.4). It is logged like any failed call (section 8).
+The check is on the request URL, not only on the endpoint, so a URL built anywhere else is covered too. The trust value carries the confirmed origin, so code that builds a `WebDavStorage` directly cannot pair a confirmation with another server (review of PR #15). Since it comes before `openUrl`, no connection is opened (WT2.3, WT2.4). It is logged like any failed call (section 8).
 
 ### 5.4 Mapping a rejected certificate
 
@@ -242,7 +242,7 @@ The check is on the request URL, not only on the endpoint, so a URL built anywhe
 
 ```
 if (e is HandshakeException && _rejected != null && text mentions CERTIFICATE_VERIFY_FAILED or certificate) {
-  final info = _rejected; _rejected = null;
+  final info = _rejected;   // not cleared, see below
   throw StorageTrustRequired(trust is pinned ? certificateChanged : certificateUntrusted,
                              presented: info, pinned: trust is pinned ? pin : null)
 }
@@ -250,7 +250,9 @@ if (e is HandshakeException && _rejected != null && text mentions CERTIFICATE_VE
 
 A certificate failure without a recorded certificate keeps the WD10.4 mapping (WT3.7). Any other TLS failure keeps WD10.3 (WT3.8).
 
-The slot is per client, not per connection, because `badCertificateCallback` gets no request. With up to 4 connections opening at once, a failed handshake could report the certificate that another connection to the same host and port saw. Both came from the same server address within the same moment, so the details shown are still that server's. The test of section 9.3 with a restart during a session checks the normal case. Listed as risk 3.
+The slot is per client, not per connection, because `badCertificateCallback` gets no request. With up to 4 connections opening at once, a failed handshake could report the certificate that another connection to the same host and port saw. Both came from the same server address within the same moment, so the details shown are still that server's. Listed as risk 3.
+
+The slot is never cleared. A first version cleared it on use, so two rejections that overlapped before their errors were handled would leave the second call with no details (a plain certificate `StorageOtherError` and no trust prompt; found in the review of PR #15). Not clearing is safe: a `CERTIFICATE_VERIFY_FAILED` failure always comes after the callback wrote the slot for that handshake, so the slot holds the newest rejected certificate. On loopback the race could not be made to happen (24 parallel calls handled each error before the next callback), so the parallel tests in `webdav_tls_test.dart` guard the property but do not prove the old code wrong.
 
 Download errors arrive through the stream (WD8.2), so a trust problem on `download` is an error event of the returned stream, as every other error is.
 
@@ -289,7 +291,7 @@ Map<String, Object?> migrateV1ToV2(Map<String, Object?> doc);
 
 `JsonConfigRepository`: `currentSchemaVersion = 2`; the `migrations` parameter defaults to `configMigrations` (today it defaults to an empty map, so `main.dart` would hit `StateError('No migration from config version 1')` on every existing file). The existing tests that inject their own table and version keep doing so.
 
-One fix in `_load` comes with this: after a migration, `AppConfig.fromJson(doc)` is called outside the `try` that sends a `FormatException` to `_recoverCorrupt`. So a migrated file with a bad field would crash the app at start instead of being kept as a `.corrupt-` copy. The parse after migration moves into the same `try`, and the `.v1.bak` copy is made before it either way (WT5.4).
+One fix in `_load` comes with this: after a migration, `AppConfig.fromJson(doc)` is called outside the `try` that sends a `FormatException` to `_recoverCorrupt`. So a migrated file with a bad field would crash the app at start instead of being kept as a `.corrupt-` copy. The parse after migration moves into the same `try`, and the `.v1.bak` copy is made before it either way (WT5.4). The `.v1.bak` backup is written from the text that was read rather than by copying the file again, so a second instance that migrated in between cannot turn the backup into a version 2 file.
 
 The migration itself only adds two `null` keys. The fields would also default to null without it, because `fromJson` treats them as optional. It exists to keep the rule of project-foundation (every new persisted field bumps the version, so a version 1 app refuses the file instead of dropping the pin on its next save) and to give later specs a working table to extend.
 
@@ -383,12 +385,13 @@ The prompt asks for "a WebDAV container". As in `webdav-remote`, the `rclone` bi
    - Binding the same port again right after `close(force: true)` works, so the fake server can restart in place (9.2).
    - Android is not part of the spike: it uses the same BoringSSL code path, and the manual test (WT8.2) checks it.
 2. **Trust on first use.** The app cannot make the first decision safe; it can only show the fingerprint. Section 10.
-3. **Shared rejected-certificate slot** (5.4). With parallel handshakes to one server, the details shown could come from another connection to the same address. Accepted; the slot is cleared on use.
+3. **Shared rejected-certificate slot** (5.4). With parallel handshakes to one server, the details shown could come from another connection to the same address. Accepted. The slot is not cleared, so no failed call is left without details.
 4. **Expired pins** (D2) are an owner decision.
 5. **Strict pin and a later public certificate** (D1) needs one action by the user. `remotes-ui` must offer "stop trusting the saved certificate".
 6. **Partial snapshots after a mid-push change** (section 6) are left on the server, because every request to it is refused. That is correct: the app cannot know the server is still the same one.
 7. **No Android automation.** The instrumented tests cannot reach the fixture files and a loopback server as easily as the Linux tests. The manual test covers Android.
-8. **Not included:** client certificates, importing a CA, trusting one certificate for several remotes, SPKI pinning (D3), detecting the reason for a certificate failure (D6), and HSTS-like upgrading of `http://` to `https://` (5.5).
+8. **Config writes from several app instances** (review of PR #15, deferred). `JsonConfigRepository` serializes writes within one process only. On Linux two instances can share the data folder, and an instance that loaded the file before another one saved can overwrite that save. This was already true for every setting. With this spec it can also drop a saved `http://` confirmation or pin, for example when a version 1 instance still running finishes a save after a version 2 instance migrated the file. The loss fails closed (the user is asked again; nothing is sent without trust), so it is not fixed here. The fix is a cross-process lock around load-modify-write in `JsonConfigRepository`, like the lock `secret-store` uses for its file, in a follow-up. The `.v1.bak` backup is written from the text that was read, so a concurrent migration cannot replace it with version 2 content (fixed in this spec, test in `config_migrations_test.dart`).
+9. **Not included:** client certificates, importing a CA, trusting one certificate for several remotes, SPKI pinning (D3), detecting the reason for a certificate failure (D6), and HSTS-like upgrading of `http://` to `https://` (5.5).
 
 ## 12. Results of the build
 

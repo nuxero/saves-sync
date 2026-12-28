@@ -113,8 +113,9 @@ final class WebDavRemote extends Remote {
 
   WebDavRemote withoutTrustedCertificate() => _with(clearPin: true);
 
-  /// A changed [url] keeps the confirmation and the pin only when its origin
-  /// is the one they were given for (decision D4).
+  /// A changed [url] keeps the confirmation and the pin only when the old and
+  /// the new address have the same origin and it is the one they were given
+  /// for (decision D4). A stale field never becomes active by an edit.
   @override
   WebDavRemote copyWith({
     String? name,
@@ -124,6 +125,7 @@ final class WebDavRemote extends Remote {
   }) {
     final String nextUrl = url ?? this.url;
     final String? nextOrigin = webDavOrigin(nextUrl);
+    final bool sameOrigin = nextOrigin != null && nextOrigin == origin;
     final CertificatePin? pin = trustedCertificate;
     return WebDavRemote(
       id: id,
@@ -131,11 +133,12 @@ final class WebDavRemote extends Remote {
       url: nextUrl,
       basePath: basePath ?? this.basePath,
       username: username ?? this.username,
-      plainHttpConfirmedFor:
-          nextOrigin != null && nextOrigin == plainHttpConfirmedFor
+      plainHttpConfirmedFor: sameOrigin && nextOrigin == plainHttpConfirmedFor
           ? plainHttpConfirmedFor
           : null,
-      trustedCertificate: pin != null && pin.origin == nextOrigin ? pin : null,
+      trustedCertificate: sameOrigin && pin != null && pin.origin == nextOrigin
+          ? pin
+          : null,
     );
   }
 

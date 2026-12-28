@@ -346,4 +346,45 @@ void main() {
       expect(jsonEncode(p.toJson()), isNot(contains('PRIVATE KEY')));
     });
   });
+
+  group('copyWith never activates stale trust (review)', () {
+    final CertificatePin pinForA = CertificatePin(
+      origin: 'https://a.local:443',
+      sha256: 'ef' * 32,
+      subject: 's',
+      issuer: 'i',
+      notAfter: DateTime.utc(2030),
+    );
+    final WebDavRemote stale = WebDavRemote(
+      id: 'r',
+      name: 'n',
+      url: 'https://b.local/',
+      username: 'u',
+      trustedCertificate: pinForA,
+    );
+    const WebDavRemote staleHttp = WebDavRemote(
+      id: 'r',
+      name: 'n',
+      url: 'http://b.local/',
+      username: 'u',
+      plainHttpConfirmedFor: 'http://a.local:80',
+    );
+
+    test('moving to the origin of a stale pin drops it', () {
+      expect(stale.activePin, isNull);
+      final WebDavRemote moved = stale.copyWith(url: 'https://a.local/dav');
+      expect(moved.trustedCertificate, isNull);
+      expect(moved.activePin, isNull);
+    });
+    test('moving to the origin of a stale confirmation drops it', () {
+      expect(staleHttp.plainHttpConfirmed, isFalse);
+      final WebDavRemote moved = staleHttp.copyWith(url: 'http://a.local/');
+      expect(moved.plainHttpConfirmedFor, isNull);
+      expect(moved.plainHttpConfirmed, isFalse);
+    });
+    test('a same-origin edit of a stale remote keeps it inactive', () {
+      final WebDavRemote edited = stale.copyWith(url: 'https://b.local/x');
+      expect(edited.activePin, isNull);
+    });
+  });
 }

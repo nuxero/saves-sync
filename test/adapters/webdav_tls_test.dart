@@ -107,6 +107,27 @@ void main() {
       expect(h.server.requests, isEmpty);
     });
 
+    test('parallel calls all get the certificate details (review)', () async {
+      final WebDavStorage s = h.make(base: 'b');
+      final List<Object?> errors = await Future.wait(
+        List<Future<Object?>>.generate(
+          24,
+          (int i) => s
+              .stat(RelPath(['f$i']))
+              .then<Object?>((_) => null, onError: (Object e) => e),
+        ),
+      );
+      expect(
+        errors,
+        everyElement(
+          trustProblem(
+            TrustProblem.certificateUntrusted,
+            presented: fixtureSha('self_signed'),
+          ),
+        ),
+      );
+    });
+
     test('every operation gives the same answer', () async {
       final WebDavStorage s = h.make(base: 'b');
       final RelPath f = RelPath(['f']);
@@ -257,6 +278,38 @@ void main() {
       }
       expect(h.server.requests, isEmpty);
     });
+
+    test(
+      'parallel calls to a changed certificate all get both certificates',
+      () async {
+        final DavHarness h = await DavHarness.start(
+          cert: 'self_signed_renewed',
+        );
+        addTearDown(h.close);
+        final WebDavStorage s = h.make(
+          base: 'b',
+          trust: DavTrust.pinned(pinOf('self_signed', h.server)),
+        );
+        final List<Object?> errors = await Future.wait(
+          List<Future<Object?>>.generate(
+            6,
+            (int i) => s
+                .list(RelPath.root)
+                .then<Object?>((_) => null, onError: (Object e) => e),
+          ),
+        );
+        expect(
+          errors,
+          everyElement(
+            trustProblem(
+              TrustProblem.certificateChanged,
+              presented: fixtureSha('self_signed_renewed'),
+              pinned: fixtureSha('self_signed'),
+            ),
+          ),
+        );
+      },
+    );
 
     test(
       'a restart with another certificate in the middle of a session',
