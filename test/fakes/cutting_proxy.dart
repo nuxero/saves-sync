@@ -68,7 +68,13 @@ final class CuttingProxy {
     }
     _open.add(upstream);
     bool cut = false;
+    bool dead = false;
+    // A peer that resets reports it through `done`; nothing to do then.
+    client.done.ignore();
+    upstream.done.ignore();
     void kill() {
+      if (dead) return;
+      dead = true;
       client.destroy();
       upstream.destroy();
       _open
@@ -81,6 +87,10 @@ final class CuttingProxy {
       late final StreamSubscription<List<int>> sub;
       sub = from.listen(
         (List<int> data) {
+          if (dead) {
+            sub.cancel();
+            return;
+          }
           final int? max = limit();
           if (max != null && count + data.length > max) {
             final int keep = max - count;
@@ -90,9 +100,9 @@ final class CuttingProxy {
               cut = true;
               cuts++;
             }
-            // Let the kept bytes reach the socket before the cut.
-            to.flush().whenComplete(kill).ignore();
             sub.cancel();
+            // Let the kept bytes reach the socket before the cut.
+            to.flush().catchError((Object _) {}).whenComplete(kill);
             return;
           }
           count += data.length;
@@ -100,13 +110,9 @@ final class CuttingProxy {
           // Back-pressure: wait until the other side took the bytes.
           sub.pause(to.flush().catchError((Object _) {}));
         },
-        onDone: () {
-          try {
-            to.close().ignore();
-          } catch (_) {
-            // A flush is still pending; the socket closes with its peer.
-          }
-        },
+        // HTTP needs no half-closed connections: when one side ends, the
+        // whole connection ends. Not counted as a cut.
+        onDone: kill,
         onError: (Object _) => kill(),
         cancelOnError: true,
       );
