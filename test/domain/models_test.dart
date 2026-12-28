@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:save_sync/domain/models/app_config.dart';
+import 'package:save_sync/domain/models/certificate.dart';
 import 'package:save_sync/domain/models/device_settings.dart';
 import 'package:save_sync/domain/models/game.dart';
 import 'package:save_sync/domain/models/remote.dart';
@@ -191,6 +192,158 @@ void main() {
     test('equality considers contents', () {
       expect(AppConfig(games: [game]) == AppConfig(games: [game]), isTrue);
       expect(AppConfig(games: [game]) == AppConfig.empty, isFalse);
+    });
+  });
+
+  group('WebDavRemote trust fields (webdav-tls)', () {
+    final CertificateInfo cert = CertificateInfo(
+      sha256: 'ab' * 32,
+      subject: '/CN=nas',
+      issuer: '/CN=nas',
+      notBefore: DateTime.utc(2025),
+      notAfter: DateTime.utc(2030),
+    );
+    const WebDavRemote https = WebDavRemote(
+      id: 'r1',
+      name: 'NAS',
+      url: 'https://nas.local:5006/dav',
+      username: 'me',
+    );
+    const WebDavRemote http = WebDavRemote(
+      id: 'r2',
+      name: 'NAS',
+      url: 'http://nas.local:5005/dav',
+      username: 'me',
+    );
+
+    test('JSON round trip with both fields set', () {
+      final WebDavRemote pinned = https.trustCertificate(cert);
+      final WebDavRemote confirmed = http.confirmPlainHttp();
+      for (final WebDavRemote r in <WebDavRemote>[pinned, confirmed]) {
+        final json = jsonDecode(jsonEncode(r.toJson())) as Map<String, Object?>;
+        expect(Remote.fromJson(json), r);
+        expect(Remote.fromJson(json).hashCode, r.hashCode);
+      }
+      expect(pinned.toJson()['trustedCertificate'], isA<Map>());
+      expect(
+        confirmed.toJson()['plainHttpConfirmedFor'],
+        'http://nas.local:5005',
+      );
+    });
+    test('a version 1 remote (no new keys) reads with no trust', () {
+      final r = Remote.fromJson(<String, Object?>{
+        'id': 'a',
+        'type': 'webdav',
+        'name': 'n',
+        'url': 'https://h/',
+        'username': 'u',
+      }) as WebDavRemote;
+      expect(r.trustedCertificate, isNull);
+      expect(r.plainHttpConfirmedFor, isNull);
+    });
+    test('a malformed pin is a FormatException', () {
+      expect(
+        () => Remote.fromJson(<String, Object?>{
+          ...https.toJson(),
+          'trustedCertificate': <String, Object?>{'sha256': 'x'},
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => Remote.fromJson(<String, Object?>{
+          ...https.toJson(),
+          'trustedCertificate': 'pin',
+        }),
+        throwsFormatException,
+      );
+    });
+    test('plainHttpConfirmed only for the confirmed origin', () {
+      expect(http.plainHttpConfirmed, isFalse);
+      final WebDavRemote c = http.confirmPlainHttp();
+      expect(c.plainHttpConfirmed, isTrue);
+      expect(c.isPlainHttp, isTrue);
+      expect(https.confirmPlainHttp(), https);
+      expect(https.plainHttpConfirmed, isFalse);
+    });
+    test('activePin only for https with the pin origin', () {
+      expect(https.activePin, isNull);
+      final WebDavRemote p = https.trustCertificate(cert);
+      expect(p.activePin?.sha256, cert.sha256);
+      expect(p.activePin?.origin, 'https://nas.local:5006');
+      expect(p.withoutTrustedCertificate().activePin, isNull);
+      expect(p.withoutTrustedCertificate().trustedCertificate, isNull);
+    });
+    test('trusting a certificate for http:// throws', () {
+      expect(() => http.trustCertificate(cert), throwsStateError);
+      const WebDavRemote broken = WebDavRemote(
+        id: 'x',
+        name: 'n',
+        url: 'not a url',
+        username: 'u',
+      );
+      expect(() => broken.trustCertificate(cert), throwsStateError);
+    });
+    test('copyWith keeps trust for a path change', () {
+      final WebDavRemote p = https.trustCertificate(cert);
+      final WebDavRemote moved = p.copyWith(
+        url: 'https://NAS.local:5006/other',
+        basePath: 'x',
+        name: 'n2',
+      );
+      expect(moved.activePin, p.activePin);
+      final WebDavRemote c = http.confirmPlainHttp();
+      expect(
+        c.copyWith(url: 'http://nas.local:5005/x').plainHttpConfirmed,
+        isTrue,
+      );
+      expect(
+        p.copyWith(name: 'only the name'),
+        isA<WebDavRemote>().having(
+          (r) => r.trustedCertificate,
+          'pin',
+          p.trustedCertificate,
+        ),
+      );
+    });
+    test('copyWith drops trust for another host, port or scheme', () {
+      final WebDavRemote p = https.trustCertificate(cert);
+      for (final String u in <String>[
+        'https://nas2.local:5006/dav',
+        'https://nas.local:5007/dav',
+        'https://nas.local/dav',
+        'http://nas.local:5006/dav',
+      ]) {
+        final WebDavRemote m = p.copyWith(url: u);
+        expect(m.trustedCertificate, isNull, reason: u);
+        expect(m.activePin, isNull, reason: u);
+      }
+      final WebDavRemote c = http.confirmPlainHttp();
+      for (final String u in <String>[
+        'http://nas2.local:5005/dav',
+        'http://nas.local/dav',
+        'https://nas.local:5005/dav',
+      ]) {
+        final WebDavRemote m = c.copyWith(url: u);
+        expect(m.plainHttpConfirmedFor, isNull, reason: u);
+        expect(m.plainHttpConfirmed, isFalse, reason: u);
+      }
+    });
+    test('a stale pin in the file is inert', () {
+      final WebDavRemote stale = WebDavRemote(
+        id: 'r',
+        name: 'n',
+        url: 'https://other.host/',
+        username: 'u',
+        trustedCertificate: CertificatePin.of(cert, origin: 'https://nas:443'),
+        plainHttpConfirmedFor: 'http://other.host:80',
+      );
+      expect(stale.activePin, isNull);
+      expect(stale.plainHttpConfirmed, isFalse);
+    });
+    test('pins hold no password', () {
+      final WebDavRemote p = https.trustCertificate(cert);
+      expect(jsonEncode(p.toJson()).toLowerCase(), isNot(contains('password')));
+      expect(jsonEncode(p.toJson()), isNot(contains('PRIVATE KEY')));
     });
   });
 }

@@ -272,6 +272,8 @@ WD9 already refuses every redirect except "same URL plus `/`". One message is ad
 
 The client never changes the pin by itself, and the error is the same on every following call until the saved remote changes (WT3.5).
 
+When the certificate changes while a client has pooled connections, the first request can go to a connection that the server already closed, and fail as a network error (spike, point f). The next request opens a new connection and gets `certificateChanged`. The retry of `snapshot-listing` turns this into one extra attempt.
+
 ## 7. Saved configuration (`config_migrations.dart`)
 
 ```dart
@@ -365,7 +367,19 @@ The prompt asks for "a WebDAV container". As in `webdav-remote`, the `rclone` bi
 
 ## 11. Open points and risks
 
-1. **Spike on `badCertificateCallback`** (task 1). On Dart 3.14 Linux, with the fixtures, check: (a) the callback gets the leaf for a self-signed leaf and for a leaf signed by an untrusted CA (`other_server`); (b) how often it runs per handshake, and that a `true` on the first call is enough; (c) with `SecurityContext(withTrustedRoots: false)` it runs for a certificate the test CA would trust; (d) it runs for `expired_server` and `wrong_host_server`; (e) the exception type and text after `false` (for 5.4); (f) a second connection after the server restarted with another certificate runs it again (no TLS session reuse that skips verification); (g) returning `true` on one connection does not make the client accept another certificate on the next. If (a) fails, the pin uses `connectionFactory` with `SecureSocket.startConnect` and `peerCertificate` (D1, third option), and this design is updated before task 5. Android is not part of the spike: it uses the same BoringSSL code path, and the manual test (WT8.2) checks it.
+1. **Spike on `badCertificateCallback`: done** (task 1, `spike/bad_certificate_callback.dart`, Dart 3.14.4 on Linux x86_64, loopback, the fixtures of 9.1). Results:
+   - (a) The callback gets the **leaf**: for `self_signed` (subject = issuer `/CN=localhost`) and for `other_server` (subject `/CN=localhost`, issuer `/CN=Another test CA`), never the authority. D1 stands; `connectionFactory` is not needed.
+   - (b) It can run **more than once per handshake**: twice for `self_signed_expired` (one call per verification error), once otherwise. Each call had the same certificate, and answering `true` every time was accepted. The callback gives the same answer for the same certificate, so this is harmless.
+   - (c) With `SecurityContext(withTrustedRoots: false)` it runs for `server` (which the test CA signs), and `true` is accepted. This is how the strict pin of D1 works.
+   - (d) With the test CA trusted, it runs for `expired_server` and `wrong_host_server`.
+   - (e) After `false`: `HandshakeException` whose text holds `CERTIFICATE_VERIFY_FAILED: <reason>`, with the reason of the first error (`self signed certificate`, `unable to get local issuer certificate`, `certificate has expired`, `IP address mismatch`). Section 5.4 matches on `CERTIFICATE_VERIFY_FAILED`. The reason text exists, but D6 keeps it out of the data: it names only the first error, and its wording belongs to BoringSSL.
+   - (f) After the server restarted on the same port with `self_signed_renewed`, the **first** request of the same client went to the pooled connection that the server had closed and failed with `HttpException: Connection closed before full header was received` (a `StorageNetworkError`, retried by the engine). The **second** request opened a new connection, the callback ran with the new certificate and the pin rejected it. No session reuse skipped the check.
+   - (g) Accepting `self_signed` on one connection did not make the client accept `self_signed_renewed` on the next one, and going back to `self_signed` was accepted again.
+   - Four parallel requests to a rejected server: four handshakes, four callback calls, all with the same certificate (risk 3).
+   - A callback that throws makes the request fail with that error. `certificateInfoOf` must not throw; it only hashes and copies fields.
+   - `DartSha256().hashSync(der)` from `cryptography` works in the callback and matches Python's `hashlib` (D5).
+   - Binding the same port again right after `close(force: true)` works, so the fake server can restart in place (9.2).
+   - Android is not part of the spike: it uses the same BoringSSL code path, and the manual test (WT8.2) checks it.
 2. **Trust on first use.** The app cannot make the first decision safe; it can only show the fingerprint. Section 10.
 3. **Shared rejected-certificate slot** (5.4). With parallel handshakes to one server, the details shown could come from another connection to the same address. Accepted; the slot is cleared on use.
 4. **Expired pins** (D2) are an owner decision.

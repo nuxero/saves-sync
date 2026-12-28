@@ -5,6 +5,11 @@
 /// it is not shown or logged by default.
 library;
 
+import '../domain/models/certificate.dart';
+
+/// The subclasses are [StorageNotFound], [StorageAlreadyExists],
+/// [StorageAccessLost], [StorageAuthFailed], [StorageNetworkError],
+/// [StorageTrustRequired], [StorageCancelled] and [StorageOtherError].
 sealed class StorageException implements Exception {
   /// Plain language, with the action the user can take where there is one.
   final String message;
@@ -74,6 +79,46 @@ final class StorageAuthFailed extends StorageException {
 /// A network failure. The only error the sync engine retries (R10.3).
 final class StorageNetworkError extends StorageException {
   const StorageNetworkError(super.message, {super.cause});
+}
+
+/// Which trust decision the user must make (spec `webdav-tls`).
+enum TrustProblem {
+  /// The remote's address is `http://` and the user has not confirmed it for
+  /// this origin. Nothing was sent (R2.6).
+  plainHttpNotConfirmed,
+
+  /// The system does not trust the server's certificate and the remote has no
+  /// pinned one. [StorageTrustRequired.presented] is the certificate (R2.8).
+  certificateUntrusted,
+
+  /// The remote has a pinned certificate and the server showed another one.
+  /// [StorageTrustRequired.presented] and [StorageTrustRequired.pinned] are
+  /// both set (R2.8).
+  certificateChanged,
+}
+
+/// The user must decide whether to trust this server: confirm `http://`, or
+/// check and trust a certificate. Never retried: asking again cannot change
+/// the answer.
+///
+/// The certificate details are only in fields, never in [message] or
+/// [toString], because a subject often names a host (R9.3).
+final class StorageTrustRequired extends StorageException {
+  final TrustProblem problem;
+
+  /// The certificate the server showed, for the two certificate problems.
+  final CertificateInfo? presented;
+
+  /// The saved pin, for [TrustProblem.certificateChanged].
+  final CertificatePin? pinned;
+
+  const StorageTrustRequired(
+    super.message, {
+    required this.problem,
+    this.presented,
+    this.pinned,
+    super.cause,
+  });
 }
 
 /// The caller cancelled through a CancelToken.

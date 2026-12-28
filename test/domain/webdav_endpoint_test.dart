@@ -40,12 +40,30 @@ void main() {
     test('IPv6 host keeps its brackets', () {
       expect(ok('https://[::1]:8443/').root.toString(), 'https://[::1]:8443/');
     });
-    test('http is rejected and asks for https', () {
-      expect(bad('http://dav.example.com'), contains('https://'));
+    test('http is accepted and marked as unencrypted (webdav-tls)', () {
+      final WebDavEndpoint e = ok('HTTP://NAS.local:5005/dav', 'Saves');
+      expect(e.root.toString(), 'http://nas.local:5005/dav/');
+      expect(e.isPlainHttp, isTrue);
+      expect(e.origin, 'http://nas.local:5005');
+      expect(
+        e.urlFor(<String>['a b']).toString(),
+        'http://nas.local:5005/dav/Saves/a%20b',
+      );
+      expect(ok('https://h').isPlainHttp, isFalse);
     });
-    test('missing scheme and other schemes', () {
-      expect(bad('dav.example.com'), contains('https://'));
-      expect(bad('ftp://dav.example.com'), contains('https://'));
+    test('http follows the same rules as https', () {
+      bad('http://me:pw@nas.local/');
+      bad('http://nas.local/?a=1');
+      bad('http://');
+    });
+    test('missing scheme and other schemes name both schemes', () {
+      for (final String u in <String>[
+        'dav.example.com',
+        'ftp://h',
+        'dav://h',
+      ]) {
+        expect(bad(u), allOf(contains('https://'), contains('http://')));
+      }
       expect(bad(''), isNotEmpty);
       expect(bad('https://'), isNotEmpty);
     });
@@ -176,6 +194,29 @@ void main() {
     });
     test('an encoded slash stays inside one segment', () {
       expect(decodeHref('/a%2Fb'), <String>['a/b']);
+    });
+  });
+
+  group('webDavOrigin', () {
+    final List<(String, String?)> cases = <(String, String?)>[
+      ('https://Dav.Example.COM/x/', 'https://dav.example.com:443'),
+      ('HTTPS://dav.example.com:443', 'https://dav.example.com:443'),
+      ('http://nas.local/dav', 'http://nas.local:80'),
+      ('http://nas.local:80/', 'http://nas.local:80'),
+      ('https://nas.local:5006/a?b', 'https://nas.local:5006'),
+      ('https://[::1]:8443/', 'https://[::1]:8443'),
+      ('https://192.168.1.10/', 'https://192.168.1.10:443'),
+      ('  https://h/  ', 'https://h:443'),
+      ('ftp://h/', null),
+      ('nas.local', null),
+      ('', null),
+      ('https://', null),
+    ];
+    for (final (String url, String? want) in cases) {
+      test('"$url"', () => expect(webDavOrigin(url), want));
+    }
+    test('endpoint origin equals webDavOrigin of the URL', () {
+      expect(ok('https://H:8443/p').origin, webDavOrigin('https://H:8443/p'));
     });
   });
 }

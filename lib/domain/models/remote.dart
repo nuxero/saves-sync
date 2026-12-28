@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import '../rules/webdav_endpoint.dart';
+import 'certificate.dart';
 import 'json_helpers.dart';
 
 enum RemoteType { webdav, storageFolder }
@@ -32,6 +34,12 @@ sealed class Remote {
           url: requireString(json, 'url'),
           basePath: optionalString(json, 'basePath'),
           username: requireString(json, 'username'),
+          plainHttpConfirmedFor: optionalString(json, 'plainHttpConfirmedFor'),
+          trustedCertificate: json['trustedCertificate'] == null
+              ? null
+              : CertificatePin.fromJson(
+                  asObject(json['trustedCertificate'], 'trustedCertificate'),
+                ),
         );
       case 'storageFolder':
         return StorageFolderRemote(
@@ -50,29 +58,101 @@ final class WebDavRemote extends Remote {
   final String? basePath;
   final String username;
 
+  /// The origin of the `http://` address the user confirmed to use without
+  /// encryption (R2.6). Counts only while [url] has this origin.
+  final String? plainHttpConfirmedFor;
+
+  /// The certificate the user trusted for this remote (R2.8). Counts only
+  /// while [url] is `https://` with the pin's origin.
+  final CertificatePin? trustedCertificate;
+
   const WebDavRemote({
     required super.id,
     required super.name,
     required this.url,
     this.basePath,
     required this.username,
+    this.plainHttpConfirmedFor,
+    this.trustedCertificate,
   });
 
   @override
   RemoteType get type => RemoteType.webdav;
 
+  /// `scheme://host:port` of [url], or null when it does not parse.
+  String? get origin => webDavOrigin(url);
+
+  bool get isPlainHttp => origin?.startsWith('http://') ?? false;
+
+  /// [url] is `http://` and the user confirmed this origin.
+  bool get plainHttpConfirmed =>
+      isPlainHttp && origin != null && origin == plainHttpConfirmedFor;
+
+  /// The pin that applies to [url], or null.
+  CertificatePin? get activePin {
+    final CertificatePin? p = trustedCertificate;
+    final String? o = origin;
+    if (p == null || o == null || isPlainHttp) return null;
+    return p.origin == o ? p : null;
+  }
+
+  /// Records that the user accepts `http://` for the current address. Does
+  /// nothing for an `https://` address.
+  WebDavRemote confirmPlainHttp() =>
+      isPlainHttp ? _with(plainHttpConfirmedFor: origin) : this;
+
+  /// Pins [presented] for the current address. Throws [StateError] for an
+  /// `http://` address or one that does not parse.
+  WebDavRemote trustCertificate(CertificateInfo presented) {
+    final String? o = origin;
+    if (o == null || isPlainHttp) {
+      throw StateError('A certificate can only be trusted for https://');
+    }
+    return _with(trustedCertificate: CertificatePin.of(presented, origin: o));
+  }
+
+  WebDavRemote withoutTrustedCertificate() => _with(clearPin: true);
+
+  /// A changed [url] keeps the confirmation and the pin only when its origin
+  /// is the one they were given for (decision D4).
   @override
   WebDavRemote copyWith({
     String? name,
     String? url,
     String? basePath,
     String? username,
+  }) {
+    final String nextUrl = url ?? this.url;
+    final String? nextOrigin = webDavOrigin(nextUrl);
+    final CertificatePin? pin = trustedCertificate;
+    return WebDavRemote(
+      id: id,
+      name: name ?? this.name,
+      url: nextUrl,
+      basePath: basePath ?? this.basePath,
+      username: username ?? this.username,
+      plainHttpConfirmedFor:
+          nextOrigin != null && nextOrigin == plainHttpConfirmedFor
+          ? plainHttpConfirmedFor
+          : null,
+      trustedCertificate: pin != null && pin.origin == nextOrigin ? pin : null,
+    );
+  }
+
+  WebDavRemote _with({
+    String? plainHttpConfirmedFor,
+    CertificatePin? trustedCertificate,
+    bool clearPin = false,
   }) => WebDavRemote(
     id: id,
-    name: name ?? this.name,
-    url: url ?? this.url,
-    basePath: basePath ?? this.basePath,
-    username: username ?? this.username,
+    name: name,
+    url: url,
+    basePath: basePath,
+    username: username,
+    plainHttpConfirmedFor: plainHttpConfirmedFor ?? this.plainHttpConfirmedFor,
+    trustedCertificate: clearPin
+        ? null
+        : trustedCertificate ?? this.trustedCertificate,
   );
 
   @override
@@ -83,6 +163,8 @@ final class WebDavRemote extends Remote {
     'url': url,
     'basePath': basePath,
     'username': username,
+    'plainHttpConfirmedFor': plainHttpConfirmedFor,
+    'trustedCertificate': trustedCertificate?.toJson(),
   };
 
   @override
@@ -92,10 +174,20 @@ final class WebDavRemote extends Remote {
       other.name == name &&
       other.url == url &&
       other.basePath == basePath &&
-      other.username == username;
+      other.username == username &&
+      other.plainHttpConfirmedFor == plainHttpConfirmedFor &&
+      other.trustedCertificate == trustedCertificate;
 
   @override
-  int get hashCode => Object.hash(id, name, url, basePath, username);
+  int get hashCode => Object.hash(
+    id,
+    name,
+    url,
+    basePath,
+    username,
+    plainHttpConfirmedFor,
+    trustedCertificate,
+  );
 
   @override
   String toString() => 'WebDavRemote($id, $name, $url)';

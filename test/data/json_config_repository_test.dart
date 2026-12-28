@@ -43,7 +43,10 @@ void main() {
   test('save then load round trip, also from a new instance', () async {
     await JsonConfigRepository(dir).save(sample);
     expect(await JsonConfigRepository(dir).load(), sample);
-    expect(jsonDecode(cfg().readAsStringSync())['schemaVersion'], 1);
+    expect(
+      jsonDecode(cfg().readAsStringSync())['schemaVersion'],
+      JsonConfigRepository.currentSchemaVersion,
+    );
   });
 
   test('no tmp file is left after a write', () async {
@@ -161,7 +164,11 @@ void main() {
 
     test('a missing migration step fails loudly and keeps the file', () async {
       cfg().writeAsStringSync('{"schemaVersion": 1}');
-      final repo = JsonConfigRepository(dir, schemaVersion: 2);
+      final repo = JsonConfigRepository(
+        dir,
+        schemaVersion: 2,
+        migrations: const {},
+      );
       await expectLater(repo.load(), throwsStateError);
       expect(jsonDecode(cfg().readAsStringSync())['schemaVersion'], 1);
     });

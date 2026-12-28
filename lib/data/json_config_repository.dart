@@ -6,6 +6,7 @@ import '../domain/models/app_config.dart';
 import '../domain/models/json_helpers.dart';
 import '../domain/operation_log.dart';
 import 'async_queue.dart';
+import 'config_migrations.dart';
 
 /// Migration from schema version N to N+1, working on the decoded document.
 typedef ConfigMigration = Map<String, Object?> Function(Map<String, Object?>);
@@ -16,14 +17,15 @@ typedef ConfigMigration = Map<String, Object?> Function(Map<String, Object?>);
 /// crash leaves the old or the new file, never a partial one. All operations
 /// run one at a time.
 class JsonConfigRepository implements ConfigRepository {
-  static const int currentSchemaVersion = 1;
+  /// 2: `webdav-tls` added the trust fields of WebDAV remotes.
+  static const int currentSchemaVersion = 2;
   static const String fileName = 'config.json';
 
   final Directory directory;
   final OperationLog? log;
   final int schemaVersion;
 
-  /// Keyed by the version they migrate from.
+  /// Keyed by the version they migrate from. Defaults to [configMigrations].
   final Map<int, ConfigMigration> migrations;
   final DateTime Function() _now;
   final Future<void> Function(File from, String to) _rename;
@@ -34,7 +36,7 @@ class JsonConfigRepository implements ConfigRepository {
     this.directory, {
     this.log,
     this.schemaVersion = currentSchemaVersion,
-    this.migrations = const <int, ConfigMigration>{},
+    this.migrations = configMigrations,
     DateTime Function()? now,
     Future<void> Function(File from, String to)? renameFile,
   }) : _now = now ?? DateTime.now,
@@ -95,7 +97,16 @@ class JsonConfigRepository implements ConfigRepository {
         doc = step(doc);
         version++;
       }
-      final AppConfig migrated = AppConfig.fromJson(doc);
+      // A migrated file with a bad field is corrupt like any other: keep a
+      // copy and start empty, do not crash at start (webdav-tls, design 7).
+      final AppConfig migrated;
+      try {
+        migrated = AppConfig.fromJson(doc);
+      } on FormatException catch (e) {
+        return _recoverCorrupt(e.message);
+      } on TypeError catch (e) {
+        return _recoverCorrupt(e.toString());
+      }
       await _write(migrated);
       await log?.add(
         LogLevel.info,
