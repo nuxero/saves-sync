@@ -185,6 +185,10 @@ class FakeWebDavServer {
   /// Nextcloud does for `.part` (F2).
   String? refuseNamesEndingWith;
 
+  /// A `Depth: 1` listing leaves out children whose names start with a dot,
+  /// as nginx `dav-ext` does (F3). `Depth: 0` and `GET` still find them.
+  bool hideDotNames = false;
+
   final List<_Forced> _forced = <_Forced>[];
   final List<_Redirect> _redirects = <_Redirect>[];
   final Set<String> _stall = <String>{};
@@ -798,6 +802,7 @@ class FakeWebDavServer {
     entry(segs, n);
     if (depth != '0' && n.isDir) {
       for (final MapEntry<String, _Node> c in n.children.entries) {
+        if (hideDotNames && c.key.startsWith('.')) continue;
         entry(<String>[...segs, c.key], c.value);
       }
     }

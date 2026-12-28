@@ -184,6 +184,20 @@ void main() {
     });
   });
 
+  group('F3: a server that hides dot names in listings (nginx dav-ext)', () {
+    test('testRemoteStorage stops at listShowsNew and cleans up', () async {
+      h.server.hideDotNames = true;
+      final WebDavStorage s = h.make(base: 't');
+      final ConnectionTestResult r = await testRemoteStorage(s);
+      expect(r.ok, isFalse);
+      expect(r.firstFailure!.step, ConnectionStep.listShowsNew);
+      expect(r.firstError!.message, hiddenNamesMessage);
+      expect(r.leftovers, isEmpty);
+      h.server.hideDotNames = false;
+      expect(await s.list(RelPath.root), isEmpty);
+    });
+  });
+
   group('WC3.9: never chunked', () {
     test('an empty file is sent with Content-Length: 0', () async {
       final WebDavStorage s = h.make(base: 'b');

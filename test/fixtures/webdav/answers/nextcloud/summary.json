@@ -8,7 +8,8 @@
       "a b#c%d (e) 'f' &g;h=@i:j+k~.sav": 201,
       "café.sav": 201,
       "save 😀.sav": 201,
-      "game.part": 400
+      "game.part": 400,
+      ".hidden.sav": 201
     },
     "mkcol-sub": {
       "status": 201

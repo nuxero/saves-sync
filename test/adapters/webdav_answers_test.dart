@@ -106,7 +106,8 @@ void main() {
           };
           final Map<String, int> expected = <String, int>{
             for (final MapEntry<String, int> f in captureFiles.entries)
-              if (!profile.refuses(f.key)) profile.listedName(f.key): f.value,
+              if (!profile.refuses(f.key) && profile.listedName(f.key) != null)
+                profile.listedName(f.key)!: f.value,
           };
           expect(byName.keys.toSet(), <String>{
             ...expected.keys,

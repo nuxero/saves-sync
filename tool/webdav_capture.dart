@@ -35,6 +35,7 @@ const Map<String, int> captureFiles = <String, int>{
   'cafe\u0301.sav': 4, // NFD
   'save 😀.sav': 2,
   'game.part': 6,
+  '.hidden.sav': 7,
 };
 const String captureFolder = 'dir (1) é';
 
