@@ -254,7 +254,7 @@ An unknown server name gets the default profile: names stored as sent, none refu
 7. Legacy URL, when set.
 8. Wrong password, last (WC2.5).
 
-`tearDownAll` deletes every base folder the file made (`TestServer.cleanUp`), and the large test does the same, so a run leaves nothing on the account unless it is killed.
+`tearDownAll` tries to delete every base folder the file made (`TestServer.cleanUp`), and the large test does the same. Cleanup is best effort: it tries every folder, prints the ones it could not delete (`left on the server: …`) for manual cleanup, and does not fail the run. A killed run leaves its folders too.
 
 ## 8. Cutting proxy (`cutting_proxy.dart`)
 
@@ -281,7 +281,7 @@ Tests (WC4): cut a 32 MiB `PUT` after 16 MiB upstream; cut a 32 MiB `GET` after 
 
 ### 9.1 `start.sh <server>` and `stop.sh <server>`
 
-Makes a random password, starts the server (rclone from `WEBDAV_RCLONE_BIN`, or a download of release `WEBDAV_RCLONE_RELEASE`, default 1.68.2, into the state folder), waits up to 120 s (Nextcloud installs on first start) for a `PROPFIND` `Depth: 0` to answer 207, prints the server version, and writes the variables of 7.1 to `$GITHUB_ENV` when it is set, or prints `export` lines otherwise. Every `curl` has a 5 s connect and 10 s total limit, and the waits are deadlines on wall time. On a timeout it prints the server log and exits non-zero (WC1.6). It always sets `WEBDAV_TEST_PLAIN_HTTP` (0 or 1), and outside Actions prints `unset WEBDAV_TEST_LEGACY_URL` for servers without one, so variables from a server started earlier in the same shell do not carry over. The password goes to `::add-mask::` first when running on Actions.
+Makes a random password, starts the server (rclone from `WEBDAV_RCLONE_BIN`, or a download of release `WEBDAV_RCLONE_RELEASE`, default 1.68.2, into the state folder), waits up to 120 s (Nextcloud installs on first start) for a `PROPFIND` `Depth: 0` to answer 207, prints the server version, and writes the variables of 7.1 to `$GITHUB_ENV` when it is set, or prints `export` lines otherwise. The rclone download has a 30 s connect and 5 minute total limit, every readiness `curl` a 5 s connect and 10 s total limit, every `docker exec occ` a 20 s limit, and the waits are deadlines on wall time. On a timeout it prints the server log and exits non-zero (WC1.6). It always sets `WEBDAV_TEST_PLAIN_HTTP` (0 or 1), and outside Actions prints `unset WEBDAV_TEST_LEGACY_URL` for servers without one, so variables from a server started earlier in the same shell do not carry over. The password goes to `::add-mask::` first when running on Actions.
 
 ### 9.2 Apache (`tool/webdav-servers/apache/`)
 
@@ -362,10 +362,10 @@ For ownCloud and Synology (and any other server): enable WebDAV, create a user a
 export WEBDAV_TEST_SERVER=synology WEBDAV_TEST_URL=https://nas.local:5006/saves/
 export WEBDAV_TEST_USER=… WEBDAV_TEST_PASSWORD=… WEBDAV_TEST_SYSTEM_TRUST=1
 RUN_LARGE=1 flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
-dart run tool/webdav_capture.dart --out test/fixtures/webdav/answers/synology
+dart run tool/webdav_capture.dart --out "test/fixtures/webdav/answers/$WEBDAV_TEST_SERVER"
 ```
 
-The variables are exported so that both commands get them. For a self-signed server, unset `WEBDAV_TEST_SYSTEM_TRUST` and set `WEBDAV_TEST_CA` to its certificate. Then fill the row: version, date, app commit, results, and commit the captures after checking them for secrets. The large test needs 2.5 GiB free on the server.
+The capture folder is named after `WEBDAV_TEST_SERVER`, because `webdav_answers_test.dart` picks the profile by folder name. The variables are exported so that both commands get them. For a self-signed server, unset `WEBDAV_TEST_SYSTEM_TRUST` and set `WEBDAV_TEST_CA` to its certificate. Then fill the row: version, date, app commit, results, and commit the captures after checking them for secrets. The large test needs 2.5 GiB free on the server.
 
 ## 12. Open points and risks
 

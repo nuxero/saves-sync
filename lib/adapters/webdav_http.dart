@@ -76,6 +76,7 @@ class _TooLong implements Exception {
 }
 
 const int _discardLimit = 64 * 1024;
+const Duration _discardTime = Duration(seconds: 2);
 
 /// The reply to a request. Read the body with [readLimited], stream it
 /// through [raw], or call [discard].
@@ -129,20 +130,31 @@ final class DavResponse {
   Future<void> drop() => raw.listen(null).cancel();
 
   /// Releases the connection. Reads a small body to keep it reusable, and
-  /// drops the connection when the body is long.
+  /// drops the connection when the body is long, takes more than
+  /// [_discardTime] in total, or the request's cancel token fires. A body
+  /// that trickles in therefore cannot hold the caller (webdav-compat
+  /// review: a redirect body read inside a time-limited check).
   Future<void> discard() async {
     final Completer<void> done = Completer<void>();
     int n = 0;
     late StreamSubscription<List<int>> sub;
+    void stop() {
+      if (done.isCompleted) return;
+      sub.cancel();
+      done.complete();
+    }
+
+    final Timer limit = Timer(_discardTime, stop);
+    final CancelToken? token = _cancel;
+    if (token != null) {
+      unawaited(token.whenCancelled.then((_) => stop()));
+    }
     sub = raw
-        .timeout(const Duration(seconds: 2))
+        .timeout(_discardTime)
         .listen(
           (List<int> c) {
             n += c.length;
-            if (n > _discardLimit && !done.isCompleted) {
-              sub.cancel();
-              done.complete();
-            }
+            if (n > _discardLimit) stop();
           },
           onError: (Object _) {
             if (!done.isCompleted) done.complete();
@@ -153,6 +165,7 @@ final class DavResponse {
           cancelOnError: true,
         );
     await done.future;
+    limit.cancel();
   }
 }
 

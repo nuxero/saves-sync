@@ -5,8 +5,11 @@
 #   tool/webdav-servers/start.sh rclone|apache|nginx|nextcloud
 #
 # On GitHub Actions the variables go to $GITHUB_ENV; elsewhere the script
-# prints `export` lines, so `eval "$(tool/webdav-servers/start.sh apache)"`
-# works in a shell. Needs Docker for apache, nginx and nextcloud, and curl.
+# prints `export` lines. Check that it worked before you use them, or a
+# failed start leaves the variables of an earlier server in place:
+#
+#   vars="$(tool/webdav-servers/start.sh apache)" && eval "$vars"
+# Needs Docker for apache, nginx and nextcloud, and curl.
 # Stop the server with tool/webdav-servers/stop.sh.
 set -euo pipefail
 server="${1:?usage: start.sh rclone|apache|nginx|nextcloud}"
@@ -39,7 +42,8 @@ case "$server" in
     bin="${WEBDAV_RCLONE_BIN:-}"
     if [ -z "$bin" ]; then
       rel="${WEBDAV_RCLONE_RELEASE:-1.68.2}"
-      curl -fsSL -o "$state/rclone.zip" "https://downloads.rclone.org/v${rel}/rclone-v${rel}-linux-amd64.zip"
+      # About 25 MB: 30 s to connect, 5 minutes in total.
+      curl -fsSL --connect-timeout 30 --max-time 300 -o "$state/rclone.zip" "https://downloads.rclone.org/v${rel}/rclone-v${rel}-linux-amd64.zip"
       (cd "$state" && unzip -qo rclone.zip)
       bin="$state/rclone-v${rel}-linux-amd64/rclone"
     fi
@@ -86,7 +90,7 @@ case "$server" in
     url="http://127.0.0.1:8446/remote.php/dav/files/test/"
     legacy="http://127.0.0.1:8446/remote.php/webdav/"
     plain=1
-    version="Nextcloud $(docker exec -u www-data "$container" php /var/www/html/occ status --output=json | sed -n 's/.*"versionstring":"\([^"]*\)".*/\1/p')"
+    version="Nextcloud $(timeout 20 docker exec -u www-data "$container" php /var/www/html/occ status --output=json | sed -n 's/.*"versionstring":"\([^"]*\)".*/\1/p')"
     ;;
   *)
     log "unknown server: $server"; exit 64;;

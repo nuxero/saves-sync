@@ -196,6 +196,47 @@ void main() {
     remoteStorageContract(() => nh.make());
   });
 
+  group('a redirect body that trickles in', () {
+    test('a slash redirect does not wait for the whole body', () async {
+      final WebDavStorage s = h.make(base: 'b');
+      await s.createFolder(RelPath(['real']));
+      h.server.redirectBodyTrickle = const Duration(milliseconds: 300);
+      h.server.redirect(
+        'PROPFIND',
+        '/dav/b/real',
+        'https://127.0.0.1:${h.server.port}/dav/b/real/',
+        301,
+      );
+      final Stopwatch w = Stopwatch()..start();
+      expect((await s.stat(RelPath(['real'])))?.type, EntryType.directory);
+      // 64 bytes at 300 ms would take 19 s; the body is dropped after 2 s.
+      expect(w.elapsed, lessThan(const Duration(seconds: 4)));
+    });
+
+    test('the PUT-500 check stays inside its limit', () async {
+      final DavHarness ph = await DavHarness.start(plainHttp: true);
+      addTearDown(ph.close);
+      ph.server.put500WhenParentMissing = true;
+      ph.server.redirectBodyTrickle = const Duration(milliseconds: 300);
+      ph.server.redirect(
+        'PROPFIND',
+        '/dav/b/nope/',
+        'https://127.0.0.1:${ph.server.port}/dav/b/nope/',
+        301,
+      );
+      final WebDavStorage s = ph.make(
+        base: 'b',
+        limits: const DavLimits(cleanup: Duration(milliseconds: 300)),
+      );
+      final Stopwatch w = Stopwatch()..start();
+      await expectLater(
+        s.upload(RelPath(['nope', 'x.sav']), bytes(<int>[1]), length: 1),
+        failsWith<StorageNetworkError>(),
+      );
+      expect(w.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    });
+  });
+
   group('F2: a name the server refuses (Nextcloud .part)', () {
     setUp(() => h.server.refuseNamesEndingWith = '.part');
 

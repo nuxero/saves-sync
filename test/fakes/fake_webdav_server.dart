@@ -189,6 +189,10 @@ class FakeWebDavServer {
   /// as nginx `dav-ext` does (F3). `Depth: 0` and `GET` still find them.
   bool hideDotNames = false;
 
+  /// A redirect sends a 64-byte body, one byte per this delay, to test that
+  /// a body that trickles in cannot hold the client (review of webdav-compat).
+  Duration? redirectBodyTrickle;
+
   final List<_Forced> _forced = <_Forced>[];
   final List<_Redirect> _redirects = <_Redirect>[];
   final Set<String> _stall = <String>{};
@@ -353,6 +357,27 @@ class FakeWebDavServer {
     }
     for (final _Redirect r in _redirects) {
       if (r.method == method && r.pathEquals == req.uri.path) {
+        final Duration? trickle = redirectBodyTrickle;
+        if (trickle != null) {
+          await _drain(req, rec);
+          rec.statusSent = r.code;
+          final HttpResponse resp = req.response
+            ..statusCode = r.code
+            ..bufferOutput = false
+            ..contentLength = 64;
+          resp.headers.set('location', r.location);
+          try {
+            for (int i = 0; i < 64; i++) {
+              resp.add(<int>[0x2e]);
+              await resp.flush();
+              await Future<void>.delayed(trickle);
+            }
+            await resp.close();
+          } catch (_) {
+            // The client went away, as it should.
+          }
+          return;
+        }
         await _send(
           req,
           rec,

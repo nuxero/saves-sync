@@ -33,7 +33,7 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
   - `test/fakes/server_profiles.dart` filled from task 2 (design 7.2).
   - `webdav_server_test.dart` with the groups of design 7.3; delete `webdav_rclone_test.dart`. Make `webdav_large_test.dart` read the same variables, measure the time from the last body byte to the reply, and take the size per server (D9).
   - Add a fake-server test for WC3.9: an empty file and a 4 GiB + 1 upload carry `Content-Length` and no `Transfer-Encoding`.
-  - Run the server test here against rclone: `eval "$(tool/webdav-servers/start.sh rclone)"` (with `WEBDAV_RCLONE_BIN` pointing at rclone 1.68.2, or let the script download it), then `flutter test test/adapters/webdav_server_test.dart`. Also run the proxy tests against the fake server.
+  - Run the server test here against rclone: `vars="$(tool/webdav-servers/start.sh rclone)" && eval "$vars"` (so a failed start stops there) (with `WEBDAV_RCLONE_BIN` pointing at rclone 1.68.2, or let the script download it), then `flutter test test/adapters/webdav_server_test.dart`. Also run the proxy tests against the fake server.
   - _Requirements: WC2, WC3.8, WC3.9, WC3.10, WC4, WC5_
   - Run here against all four servers, including the large test. The awkward-names test found F3 on nginx (`.hidden`), which added `listShowsNew` to `testRemoteStorage` and `hidesDotNames` to the profiles. Nextcloud needs about 90 s for the file, so the file has a 5-minute timeout per test. Shared setup is in `test/fakes/webdav_test_server.dart`.
 

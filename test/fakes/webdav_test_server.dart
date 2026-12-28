@@ -6,6 +6,7 @@ import 'package:save_sync/adapters/webdav_storage.dart';
 import 'package:save_sync/adapters/webdav_trust.dart';
 import 'package:save_sync/domain/rules/webdav_endpoint.dart';
 import 'package:save_sync/platform/storage_common.dart';
+import 'package:save_sync/platform/storage_exception.dart';
 
 import 'fake_secret_store.dart';
 import 'server_profiles.dart';
@@ -107,17 +108,34 @@ final class TestServer {
     return n;
   }
 
-  /// Deletes every folder that [freshFolder] made. Errors are ignored: the
-  /// server may be the reason a test failed.
-  Future<void> cleanUp() async {
-    final WebDavStorage s = await storage();
-    for (final String n in _made) {
-      try {
-        await s.delete(RelPath([n]));
-      } catch (_) {}
+  /// Tries to delete every folder that [freshFolder] made, and returns the
+  /// ones it could not delete, which it also prints for manual cleanup. It
+  /// does not throw: the server may be the reason a test failed.
+  Future<List<String>> cleanUp() async {
+    final List<String> left = <String>[];
+    WebDavStorage? s;
+    try {
+      s = await storage();
+      for (final String n in _made) {
+        try {
+          await s.delete(RelPath([n]));
+        } on StorageNotFound {
+          // Already gone.
+        } catch (e) {
+          left.add('$n (${e.runtimeType})');
+        }
+      }
+    } catch (e) {
+      left.addAll(_made.map((String n) => '$n (${e.runtimeType})'));
+    } finally {
+      s?.close();
     }
     _made.clear();
-    s.close();
+    if (left.isNotEmpty) {
+      // ignore: avoid_print
+      print('$name: left on the server, delete by hand: ${left.join(', ')}');
+    }
+    return left;
   }
 
   /// A storage on a fresh, empty base folder.

@@ -2,7 +2,7 @@
 
 The CI job `webdav-compat` covers rclone, Apache `mod_dav_fs`, nginx `dav-ext` and Nextcloud. Servers that cannot run in CI (ownCloud, Synology DSM, a Nextcloud behind HTTPS, anything else) are checked by running the same test file against them from a Linux machine with this repository and Flutter. The result goes into the compatibility table in `docs/webdav.md`.
 
-Use a test account and an empty test folder. The tests create folders named `t-<time>-<random>` and `cap-<hex>` in the server URL's folder and delete them at the end. A run that is stopped or crashes can leave some behind (about 64 MiB each for the cut-connection tests); delete them by hand. The large-file test needs about 2.5 GiB free.
+Use a test account and an empty test folder. The tests create folders named `t-<time>-<random>` and `cap-<hex>` in the server URL's folder and try to delete them at the end. Cleanup is best effort: a folder the server refuses to delete is printed as `left on the server: …`, and a run that is stopped or crashes can leave some behind (about 64 MiB each for the cut-connection tests). Delete those by hand. The large-file test needs about 2.5 GiB free.
 
 ## 1. Prepare the server
 
@@ -45,7 +45,7 @@ Expect every test to pass. A test that fails names the behavior: note the test n
 ## 3. Capture the answers
 
 ```
-dart run tool/webdav_capture.dart --out test/fixtures/webdav/answers/synology   # same exported variables
+dart run tool/webdav_capture.dart --out "test/fixtures/webdav/answers/$WEBDAV_TEST_SERVER"   # same exported variables
 flutter test test/adapters/webdav_answers_test.dart
 ```
 
