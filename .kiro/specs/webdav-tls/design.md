@@ -409,5 +409,7 @@ One test fails in this sandbox and also failed before this spec's changes: `oper
 
 Findings during the build: the first version of the callback compared the connection with the endpoint's host and port, so a pin saved for another port of the same host was accepted; it now compares with the pin's own origin (test "the pin is bound to the port it was given for"). A redirect error raised inside `send` would have been logged twice by the outer `catch`; it is passed through as already logged.
 
-Not run: the GitHub Actions jobs, the 2.5 GiB `large` tests of `webdav-remote` (the system-trust path they use is unchanged), Android, a real Synology or Nextcloud, and `docs/manual-tests/webdav-tls.md`. D2 (expired pins) is still open for the owner.
+On GitHub Actions (commit 75741fd) every job passed, including `webdav-tls` on its first run and the log test above.
+
+Not run: the 2.5 GiB `large` tests of `webdav-remote` (the system-trust path they use is unchanged), Android, a real Synology or Nextcloud, and `docs/manual-tests/webdav-tls.md`. D2 (expired pins) is still open for the owner.
 

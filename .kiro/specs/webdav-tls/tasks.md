@@ -45,7 +45,7 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
 - [x] 7. CI: `rclone` with a self-signed certificate and over plain HTTP
   - `webdav_tls_rclone_test.dart`, starting and restarting `rclone` itself; job `webdav-tls` in `ci.yml` (design 9.4). Run it locally first with `WEBDAV_RCLONE_BIN` pointing at `rclone` 1.68.2.
   - _Requirements: WT7.4_
-  - The test ran here against `rclone` 1.68.2: 47 of 47. The Actions job `webdav-tls` is in `ci.yml` and its YAML parses, but it has not run on GitHub (CI only).
+  - The test ran here against `rclone` 1.68.2: 47 of 47. The Actions job `webdav-tls` passed on its first run on GitHub.
 
 - [x] 8. Documentation
   - `docs/webdav.md`: plain HTTP and its risk, pinned certificates, what changes when a certificate changes, how to read a fingerprint, section 10 of the design in user terms; remove the "https only" sentences. `docs/manual-tests/webdav-tls.md` (Linux and Android). README: new files and the `webdav-tls` CI job. Doc comments in `webdav_endpoint.dart` and `webdav_http.dart` that say https only.
@@ -55,4 +55,5 @@ Order matters: each task builds on the previous ones and leaves `dart format --s
 - [ ] 9. Final check on CI and a real server
   - `check`, `webdav-rclone` and `webdav-tls` pass. Run `docs/manual-tests/webdav-tls.md` on one real server with a self-signed certificate, including a renewal, and on Android. Record results in the pull request. Decide D2 (expired pins) with the owner.
   - _Requirements: all_
-  - Open. Needs the GitHub Actions run, a real server, an Android device, and the owner's decision on D2. The "(UI)" steps of the manual test wait for `remotes-ui`.
+  - CI part done: on commit 75741fd every job of `ci.yml` passed (`check`, `webdav-rclone`, `webdav-tls`, both secret-store jobs, both builds), and `android-instrumented.yml` passed. The new `webdav-tls` job passed on its first run. `operation_log_test.dart`, which times out in the sandbox, passed on the runner.
+  - Still open: a real server, an Android device, and the owner's decision on D2. The "(UI)" steps of the manual test wait for `remotes-ui`.
