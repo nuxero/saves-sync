@@ -363,4 +363,23 @@ CI: the `webdav-compat` job adds the file to its test step. Each entry must stay
 
 ## 15. Results of the build
 
-Filled in while building: the times of the 10,000-file groups per server, whether the Nextcloud fallback of section 13 was needed, and any finding.
+Authoring sandbox: Flutter 3.50.4, Dart 3.14.4, `rclone` 1.68.2. Docker is not available there, so Apache, nginx and Nextcloud ran on CI only. `dart format --set-exit-if-changed .`, `flutter analyze --fatal-infos` and the whole `flutter test` (1,717 passed, 59 skipped, the skips being the root-user and real-server tests) are clean.
+
+Times of the 10,000-file group (5 snapshots of 2,000 files in 20 folders; 4 uploads at once; CI runner, run `53031312482`):
+
+| Server | Upload | List and details |
+|---|---|---|
+| rclone | 26 s (18 s in the sandbox) | under 1 s |
+| Apache | 25 s | under 1 s |
+| nginx | 19 s (33 s on the first run) | under 1 s |
+| Nextcloud, 2,000 files (fallback) | 372 s | 3 s |
+
+Nextcloud: the first CI run with 10,000 files hit the 20-minute limit of the test without finishing the upload. Its rate is about 5 files per second, so 10,000 files would need about 31 minutes. The fallback of section 13 applies: `ci.yml` sets `SNAPSHOT_LISTING_FILES` to 400 (5 x 400 = 2,000 files) for Nextcloud, and 2,000 for the others. The listing and details code was not the slow part: the 3 s for 2,000 files shows that the walk is fast, and the check of every count and total passes. The 10,000-file listing itself is covered on `FakeRemoteStorage`, a temporary folder, rclone, Apache and nginx.
+
+Findings:
+
+- The retry count stays at 4 attempts (open point 1).
+- The details loop emits one state per walked snapshot. When a walk fails, the failed snapshot and the `notLoaded` rest arrive together in the last state, which has `detailsComplete: true`.
+- A name that appears twice in a listing counts once and is not counted as ignored.
+- `FaultyRemoteStorage` makes a held call end with `StorageCancelled` when its token is cancelled; the provider test relies on it.
+- The test helper `TestServer` now has `remote()`, `opener()` and `clientFactory`, so server tests open remotes through `AppRemoteOpener` as the app does.
