@@ -123,10 +123,12 @@ Future<void> buildLookAlikeGameFolder(
   RemoteStorage s,
   RelPath game, {
   bool portableOnly = false,
+  bool Function(NameRow row)? include,
 }) async {
   await mkdirs(s, game);
   for (final NameRow r in lookAlikeRows) {
     if (portableOnly && !r.portable) continue;
+    if (include != null && !include(r)) continue;
     final RelPath p = game.child(r.name);
     if (!r.isDir) {
       await putFile(s, p, 3);

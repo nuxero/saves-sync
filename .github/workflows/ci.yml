@@ -108,10 +108,10 @@ jobs:
       - run: flutter pub get
       - name: Start ${{ matrix.server }}
         run: tool/webdav-servers/start.sh ${{ matrix.server }}
-      - name: Contract, connection test, compatibility and large files
+      - name: Contract, connection test, compatibility, large files and snapshot listing
         env:
           RUN_LARGE: "1"
-        run: flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
+        run: flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart test/adapters/snapshot_listing_server_test.dart
       - name: Capture answers and parse them
         if: always()
         run: |
