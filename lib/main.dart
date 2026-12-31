@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'adapters/folder_services.dart';
+import 'adapters/remote_services.dart';
 import 'adapters/secret_services.dart';
 import 'data/app_dirs.dart';
 import 'data/file_operation_log.dart';
@@ -34,6 +35,9 @@ Future<void> main() async {
         folderAccessProvider.overrideWithValue(folders.access),
         folderPickerProvider.overrideWithValue(folders.picker),
         secretStoreProvider.overrideWithValue(secrets),
+        remoteOpenerProvider.overrideWithValue(
+          AppRemoteOpener(folders: folders.access, secrets: secrets, log: log),
+        ),
       ],
       child: const SaveSyncApp(),
     ),
