@@ -40,14 +40,17 @@ lib/domain     models and naming rules (pure Dart, no Flutter, no dart:io)
 lib/data       local config file and operation log
 lib/platform   interfaces: FolderAccess, FolderPicker, RemoteStorage, SecretStore, and the shared connection test
 lib/adapters   implementations: Linux and Android folder access, folder pickers, the storage folder remote, the WebDAV remote (`webdav_*.dart`), password stores
+lib/engine     the sync engine (pure Dart): typed errors, the retry helper, snapshot listing with file count and size
 lib/ui         screens and providers
 ```
 
-Dependencies point one way: `domain` <- `data`, `platform` <- `adapters` <- `main.dart`, and `domain`, `data`, `platform` <- `ui` <- `main.dart`. `ui` does not import `adapters`; `main.dart` wires them through providers. `test/architecture/layer_test.dart` fails when a file breaks this.
+Dependencies point one way: `domain` <- `data`, `platform` <- `adapters` <- `main.dart`, and `domain`, `platform` <- `engine` <- `ui` <- `main.dart`. `engine` imports only `domain`, `platform` and itself, with no `dart:io` and no Flutter. `ui` does not import `adapters`; `main.dart` wires them through providers. `test/architecture/layer_test.dart` fails when a file breaks this.
 
 Passwords: `docs/secrets.md` describes the three backends, how passwords move between them and what the file fallback does and does not protect. The Linux code talks to the Secret Service over D-Bus with the `dbus` package, so there is no libsecret to install or bundle. The file fallback uses the `cryptography` package (pure Dart). Android password storage is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/secrets/`. Real-keyring tests need `gnome-keyring` in a D-Bus session and run in CI (`secrets-linux-keyring`); without one they skip. Manual checks are in `docs/manual-tests/secret-store.md`.
 
 Android folder access is Kotlin code in `android/app/src/main/kotlin/dev/hectorzelaya/save_sync/saf/`. The debug build also contains a test documents provider (`src/debug`), which the release build does not.
+
+Sync engine (spec `snapshot-listing`): `lib/engine/` lists a game's snapshots (newest first) and loads each snapshot's file count and size after the list. `platform/remote_opener.dart` turns a saved remote into a `RemoteStorage`; `adapters/remote_services.dart` implements it and only `main.dart` imports it. `ui/providers.dart` has `snapshotListProvider(gameId)`, a stream that stops its work when the screen leaves. Tests are in `test/engine/` (retry, errors, game target, classification with look-alike names, listing, details, 10,000 files on a fake), `test/adapters/remote_opener_test.dart`, `snapshot_listing_folder_test.dart` (temporary folder), `snapshot_listing_webdav_test.dart` (fake server, password leak check), `snapshot_listing_server_test.dart` (real servers; CI job `webdav-compat` runs it, or run it against rclone with `vars="$(tool/webdav-servers/start.sh rclone)" && eval "$vars" && flutter test test/adapters/snapshot_listing_server_test.dart`) and `test/ui/snapshot_list_provider_test.dart`. The fakes `test/fakes/faulty_remote_storage.dart` and `snapshot_trees.dart` inject failures and build game folders.
 
 WebDAV: `docs/webdav.md` describes what the app sends, the URL and base path rules, errors and retries. The client is a thin layer on `dart:io` `HttpClient` with the `xml` package for PROPFIND answers. Tests run an in-process HTTPS server, and `test/fixtures/webdav/` holds a test certificate authority made by `tool/make_webdav_test_certs.py`. Manual checks are in `docs/manual-tests/webdav-remote.md`.
 

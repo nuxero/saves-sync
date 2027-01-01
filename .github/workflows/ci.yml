@@ -108,10 +108,14 @@ jobs:
       - run: flutter pub get
       - name: Start ${{ matrix.server }}
         run: tool/webdav-servers/start.sh ${{ matrix.server }}
-      - name: Contract, connection test, compatibility and large files
+      - name: Contract, connection test, compatibility, large files and snapshot listing
         env:
           RUN_LARGE: "1"
-        run: flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart
+          # 5 snapshots of this many files. Nextcloud needed more than 20
+          # minutes for 10,000 files, so it runs 2,000 (spec snapshot-listing,
+          # design 13 and 15).
+          SNAPSHOT_LISTING_FILES: ${{ matrix.server == 'nextcloud' && '400' || '2000' }}
+        run: flutter test test/adapters/webdav_server_test.dart test/adapters/webdav_large_test.dart test/adapters/snapshot_listing_server_test.dart
       - name: Capture answers and parse them
         if: always()
         run: |

@@ -9,17 +9,20 @@ import 'package:flutter_test/flutter_test.dart';
 /// - data: domain only (may use dart:io and plain packages), no Flutter.
 /// - adapters: domain and platform (may use dart:io and Flutter). Implements
 ///   the platform interfaces. Only main.dart and tests import it.
+/// - engine: domain, platform and engine; pure Dart, no dart:io, no Flutter.
+///   Only ui (and main.dart) may import it.
 /// - ui and main.dart: anything.
 const Map<String, Set<String>> _allowedLayers = {
   'domain': {'domain'},
   'platform': {'domain', 'platform'},
   'data': {'domain', 'data'},
   'adapters': {'domain', 'platform', 'adapters'},
-  'ui': {'domain', 'data', 'platform', 'ui'},
+  'engine': {'domain', 'platform', 'engine'},
+  'ui': {'domain', 'data', 'platform', 'engine', 'ui'},
 };
 
-const Set<String> _pureLayers = {'domain', 'platform'};
-const Set<String> _noFlutterLayers = {'domain', 'platform', 'data'};
+const Set<String> _pureLayers = {'domain', 'platform', 'engine'};
+const Set<String> _noFlutterLayers = {'domain', 'platform', 'data', 'engine'};
 
 final RegExp _importLine = RegExp(
   r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
@@ -247,6 +250,72 @@ void main() {
         'lib/domain/a.dart',
         "import 'package:save_sync/adapters/b.dart';",
         true,
+      ),
+      (
+        'engine imports domain, platform and engine',
+        'lib/engine/a.dart',
+        "import '../domain/b.dart';\nimport '../platform/c.dart';\nimport 'd.dart';\nimport 'dart:async';",
+        false,
+      ),
+      (
+        'engine imports dart:io',
+        'lib/engine/a.dart',
+        "import 'dart:io';",
+        true,
+      ),
+      (
+        'engine imports flutter',
+        'lib/engine/a.dart',
+        "import 'package:flutter/foundation.dart';",
+        true,
+      ),
+      (
+        'engine imports adapters',
+        'lib/engine/a.dart',
+        "import '../adapters/b.dart';",
+        true,
+      ),
+      (
+        'engine imports data',
+        'lib/engine/a.dart',
+        "import '../data/b.dart';",
+        true,
+      ),
+      (
+        'engine imports ui',
+        'lib/engine/a.dart',
+        "import '../ui/b.dart';",
+        true,
+      ),
+      (
+        'adapters imports engine',
+        'lib/adapters/a.dart',
+        "import '../engine/b.dart';",
+        true,
+      ),
+      (
+        'domain imports engine',
+        'lib/domain/a.dart',
+        "import '../engine/b.dart';",
+        true,
+      ),
+      (
+        'platform imports engine',
+        'lib/platform/a.dart',
+        "import '../engine/b.dart';",
+        true,
+      ),
+      (
+        'data imports engine',
+        'lib/data/a.dart',
+        "import '../engine/b.dart';",
+        true,
+      ),
+      (
+        'ui imports engine',
+        'lib/ui/a.dart',
+        "import '../engine/b.dart';",
+        false,
       ),
       ('unknown layer', 'lib/misc/a.dart', "import 'dart:async';", true),
       (

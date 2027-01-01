@@ -1,9 +1,13 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:save_sync/adapters/local_folder_access.dart';
+import 'package:save_sync/adapters/remote_services.dart';
 import 'package:save_sync/adapters/webdav_http.dart';
 import 'package:save_sync/adapters/webdav_storage.dart';
 import 'package:save_sync/adapters/webdav_trust.dart';
+import 'package:save_sync/domain/models/remote.dart';
+import 'package:save_sync/domain/operation_log.dart';
 import 'package:save_sync/domain/rules/webdav_endpoint.dart';
 import 'package:save_sync/platform/storage_common.dart';
 import 'package:save_sync/platform/storage_exception.dart';
@@ -68,6 +72,41 @@ final class TestServer {
   }
 
   final List<String> _made = <String>[];
+
+  /// The client factory the tests pass to `AppRemoteOpener`: trusts the test
+  /// CA, or null for plain `http://` and for a server the system trusts.
+  HttpClient Function()? get clientFactory =>
+      plainHttp || systemTrust ? null : _client;
+
+  /// A saved remote on this server with base path [base]. An `http://`
+  /// server is confirmed for its origin, as the user would have done.
+  WebDavRemote remote({String? base, String? url}) {
+    final String address = url ?? this.url;
+    return WebDavRemote(
+      id: 'r1',
+      name: 'test server',
+      url: address,
+      basePath: base,
+      username: username,
+      plainHttpConfirmedFor: plainHttp ? webDavOrigin(address) : null,
+    );
+  }
+
+  /// An opener like the app's, with the password of this server saved (or
+  /// [password] instead).
+  Future<AppRemoteOpener> opener({
+    required OperationLog log,
+    String? password,
+  }) async {
+    final FakeSecretStore secrets = FakeSecretStore();
+    await secrets.writePassword('r1', password ?? this.password);
+    return AppRemoteOpener(
+      folders: LocalFolderAccess(),
+      secrets: secrets,
+      log: log,
+      clientFactory: clientFactory,
+    );
+  }
 
   /// A storage on [url] (default: the server URL) with base path [base].
   /// [viaProxy] sends every connection through the cutting proxy on that
