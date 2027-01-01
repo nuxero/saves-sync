@@ -270,6 +270,58 @@ void main() {
       expect(opener.openCount, 0);
     });
 
+    test(
+      'a cancel during a root stat that still returns is cancelled',
+      () async {
+        final Gate g = s.hold(RemoteMethod.stat, honorCancel: false);
+        final CancelToken t = CancelToken();
+        final Future<SnapshotListResult> f = list(cancel: t);
+        await g.waitForArrivals(1);
+        t.cancel();
+        g.open();
+        expect(await f, isA<ListingCancelled>());
+        expect(opener.closeCount, 1);
+      },
+    );
+
+    test('a cancel during a list that still returns is cancelled', () async {
+      await threeSnapshots();
+      final Gate g = s.hold(RemoteMethod.list, honorCancel: false);
+      final CancelToken t = CancelToken();
+      final Future<SnapshotListResult> f = list(cancel: t);
+      await g.waitForArrivals(1);
+      t.cancel();
+      g.open();
+      expect(await f, isA<ListingCancelled>());
+      expect(opener.closeCount, 1);
+    });
+
+    test('a call that is not cancelled still returns its result', () async {
+      await threeSnapshots();
+      final Gate g = s.hold(RemoteMethod.list, honorCancel: false);
+      final Future<SnapshotListResult> f = list(cancel: CancelToken());
+      await g.waitForArrivals(1);
+      g.open();
+      expect(await f, isA<SnapshotsFound>());
+    });
+
+    test('a cancel during the final log write is cancelled', () async {
+      await threeSnapshots();
+      final _GatedLog gated = _GatedLog(log);
+      listing = makeListing(opener, gated, wait: wait);
+      final CancelToken t = CancelToken();
+      final Future<SnapshotListResult> f = listing.list(
+        testConfig(),
+        'g1',
+        cancel: t,
+      );
+      await gated.arrived.future;
+      t.cancel();
+      gated.release.complete();
+      expect(await f, isA<ListingCancelled>());
+      expect(opener.closeCount, 1);
+    });
+
     test('never writes: only list and stat reach the remote', () async {
       await threeSnapshots();
       await list();
@@ -524,7 +576,14 @@ void main() {
             .listen(seen.add, onError: (Object e) => fail('error event: $e'));
         await g.waitForArrivals(1);
         await sub.cancel();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await eventually(
+          () async =>
+              opener.closeCount == 1 &&
+              (await log.read()).any(
+                (LogEntry e) => e.operation == 'snapshots.list',
+              ),
+          reason: 'handle closed and cancelled entry logged',
+        );
         expect(seen.map((SnapshotListState e) => e.runtimeType), <Type>[
           ListLoading,
         ]);
@@ -549,7 +608,14 @@ void main() {
         await g.waitForArrivals(1);
         final int before = s.calls.length;
         await sub.cancel();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await eventually(
+          () async =>
+              opener.closeCount == 1 &&
+              (await log.read()).any(
+                (LogEntry e) => e.operation == 'snapshots.details',
+              ),
+          reason: 'handle closed and details entry logged',
+        );
         expect(s.calls.length, before);
         expect(opener.closeCount, 1);
         final LogEntry details = (await log.read()).firstWhere(
@@ -697,4 +763,29 @@ final class _NullStat extends FakeRemoteStorage {
 
   @override
   Future<RemoteEntry?> stat(RelPath path, {CancelToken? cancel}) async => null;
+}
+
+/// Holds the `snapshots.list` log write until the test releases it.
+final class _GatedLog implements OperationLog {
+  _GatedLog(this._inner);
+  final OperationLog _inner;
+  final Completer<void> arrived = Completer<void>();
+  final Completer<void> release = Completer<void>();
+
+  @override
+  Future<void> add(
+    LogLevel level,
+    String operation,
+    String message, {
+    Map<String, String> fields = const <String, String>{},
+  }) async {
+    if (operation == 'snapshots.list') {
+      if (!arrived.isCompleted) arrived.complete();
+      await release.future;
+    }
+    await _inner.add(level, operation, message, fields: fields);
+  }
+
+  @override
+  Future<List<LogEntry>> read({int? limit}) => _inner.read(limit: limit);
 }

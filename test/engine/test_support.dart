@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
 import 'package:save_sync/domain/models/app_config.dart';
 import 'package:save_sync/domain/models/game.dart';
 import 'package:save_sync/domain/models/remote.dart';
@@ -52,3 +55,19 @@ Future<List<T>> collect<T>(Stream<T> s) => s.toList();
 
 /// Opens [gate]'s holder helper: waits until the gate has [count] arrivals.
 Future<void> arrived(Gate g, [int count = 1]) => g.waitForArrivals(count);
+
+/// Polls until [condition] holds, so a test waits for the event it needs and
+/// not for a fixed time. Fails with [reason] after [timeout].
+Future<void> eventually(
+  FutureOr<bool> Function() condition, {
+  Duration timeout = const Duration(seconds: 10),
+  String reason = 'condition',
+}) async {
+  final Stopwatch w = Stopwatch()..start();
+  while (!await condition()) {
+    if (w.elapsed > timeout) {
+      throw TestFailure('Timed out after $timeout waiting for: $reason');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+}

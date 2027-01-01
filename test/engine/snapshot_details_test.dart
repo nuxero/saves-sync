@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -215,6 +216,122 @@ void main() {
       const Duration(seconds: 1),
       const Duration(seconds: 2),
     ]);
+  });
+
+  group('failures of parallel folders', () {
+    Future<void> twoFolders() async {
+      await mkdirs(fake, snap.child('d0'));
+      await mkdirs(fake, snap.child('d1'));
+    }
+
+    Future<void> turns() async {
+      for (int i = 0; i < 5; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    test('an auth error from a sibling wins over gone', () async {
+      await twoFolders();
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d0'),
+        error: () => const StorageNotFound('gone'),
+      );
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d1'),
+        error: () => const StorageAuthFailed('no'),
+      );
+      final Gate g = s.hold(
+        RemoteMethod.list,
+        path: snap.child('d1'),
+        honorCancel: false,
+      );
+      final Future<SnapshotDetails> f = walk();
+      await g.waitForArrivals(1);
+      await turns();
+      g.open();
+      final SnapshotDetails d = await f;
+      expect((d as DetailsFailed).error.kind, SyncErrorKind.wrongCredentials);
+    });
+
+    test('an auth error from a sibling wins over tooLarge', () async {
+      await twoFolders();
+      for (int i = 0; i < 3; i++) {
+        await putFile(fake, snap.child('d0').child('f$i'), 1);
+      }
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d1'),
+        error: () => const StorageAuthFailed('no'),
+      );
+      final Gate g = s.hold(
+        RemoteMethod.list,
+        path: snap.child('d1'),
+        honorCancel: false,
+      );
+      final Future<SnapshotDetails> f = walk(maxFiles: 2);
+      await g.waitForArrivals(1);
+      await turns();
+      g.open();
+      final SnapshotDetails d = await f;
+      expect((d as DetailsFailed).error.kind, SyncErrorKind.wrongCredentials);
+    });
+
+    test('gone alone stays gone, tooLarge alone stays tooLarge', () async {
+      await twoFolders();
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d0'),
+        error: () => const StorageNotFound('gone'),
+      );
+      expect(await walk(), const DetailsGone());
+    });
+
+    test('a waiting retry sends no request after a sibling fails', () async {
+      await twoFolders();
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d0'),
+        error: () => const StorageAuthFailed('no'),
+      );
+      s.failOn(
+        RemoteMethod.list,
+        path: snap.child('d1'),
+        first: 1,
+        error: () => const StorageNetworkError('down'),
+      );
+      // A wait that never ends: only the stop of the walk can end it.
+      final SnapshotDetails d = await walkSnapshot(
+        s,
+        snap,
+        wait: (Duration _) => Completer<void>().future,
+      );
+      expect((d as DetailsFailed).error.kind, SyncErrorKind.wrongCredentials);
+      expect(
+        s
+            .callsOf(RemoteMethod.list)
+            .where((RecordedCall c) => c.path == snap.child('d1')),
+        hasLength(1),
+      );
+    });
+
+    test(
+      'a caller cancel still gives notLoaded after a real failure',
+      () async {
+        await twoFolders();
+        final CancelToken t = CancelToken();
+        s.failOn(
+          RemoteMethod.list,
+          path: snap.child('d0'),
+          error: () {
+            t.cancel();
+            return const StorageAuthFailed('no');
+          },
+        );
+        expect(await walk(cancel: t), const DetailsNotLoaded());
+      },
+    );
   });
 
   test('details values compare by value', () {

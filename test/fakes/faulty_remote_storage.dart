@@ -22,6 +22,12 @@ final class RecordedCall {
 /// design 12.1). A held call ends with [StorageCancelled] when its token is
 /// cancelled, so a test can check that a cancel reached the call.
 final class Gate {
+  Gate({this.honorCancel = true});
+
+  /// When false, a cancel does not end the held call: it waits for [open]
+  /// and then runs. This is a storage that checks its token only before the
+  /// call, as `StorageFolderRemote.stat` does.
+  final bool honorCancel;
   final Completer<void> _open = Completer<void>();
   final List<CancelToken?> tokens = <CancelToken?>[];
 
@@ -123,13 +129,25 @@ class FaultyRemoteStorage implements RemoteStorage {
   }
 
   /// Holds matching calls until the returned gate is opened.
-  Gate hold(RemoteMethod method, {RelPath? path, bool under = false}) {
-    final Gate g = Gate();
+  Gate hold(
+    RemoteMethod method, {
+    RelPath? path,
+    bool under = false,
+    bool honorCancel = true,
+  }) {
+    final Gate g = Gate(honorCancel: honorCancel);
     _gates.add(_GateEntry(_Matcher(method, path, under), g));
     return g;
   }
 
-  Future<void> _before(RemoteMethod m, RelPath p, CancelToken? cancel) async {
+  /// Returns the token for the inner call: null after a gate that does not
+  /// honor cancel, so the inner storage runs even when the token fired.
+  Future<CancelToken?> _before(
+    RemoteMethod m,
+    RelPath p,
+    CancelToken? cancel,
+  ) async {
+    CancelToken? effective = cancel;
     calls.add(RecordedCall(m, p));
     inFlight++;
     if (inFlight > maxInFlight) maxInFlight = inFlight;
@@ -137,8 +155,9 @@ class FaultyRemoteStorage implements RemoteStorage {
       for (final _GateEntry g in _gates) {
         if (!g.matcher.matches(m, p)) continue;
         g.gate.tokens.add(cancel);
-        if (cancel == null) {
+        if (cancel == null || !g.gate.honorCancel) {
           await g.gate._open.future;
+          if (!g.gate.honorCancel) effective = null;
         } else {
           await Future.any<void>(<Future<void>>[
             g.gate._open.future,
@@ -155,6 +174,7 @@ class FaultyRemoteStorage implements RemoteStorage {
         r.seen++;
         if (r.attempts == null || r.attempts!(r.seen)) throw r.error();
       }
+      return effective;
     } catch (_) {
       inFlight--;
       rethrow;
@@ -165,11 +185,11 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod m,
     RelPath p,
     CancelToken? cancel,
-    Future<T> Function() call,
+    Future<T> Function(CancelToken?) call,
   ) async {
-    await _before(m, p, cancel);
+    final CancelToken? effective = await _before(m, p, cancel);
     try {
-      return await call();
+      return await call(effective);
     } finally {
       inFlight--;
     }
@@ -180,7 +200,7 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.list,
     path,
     cancel,
-    () => inner.list(path, cancel: cancel),
+    (CancelToken? c) => inner.list(path, cancel: c),
   );
 
   @override
@@ -188,7 +208,7 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.createFolder,
     path,
     cancel,
-    () => inner.createFolder(path, cancel: cancel),
+    (CancelToken? c) => inner.createFolder(path, cancel: c),
   );
 
   @override
@@ -202,12 +222,12 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.upload,
     path,
     cancel,
-    () => inner.upload(
+    (CancelToken? c) => inner.upload(
       path,
       data,
       length: length,
       onProgress: onProgress,
-      cancel: cancel,
+      cancel: c,
     ),
   );
 
@@ -230,7 +250,7 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.rename,
     from,
     cancel,
-    () => inner.rename(from, to, cancel: cancel),
+    (CancelToken? c) => inner.rename(from, to, cancel: c),
   );
 
   @override
@@ -238,7 +258,7 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.delete,
     path,
     cancel,
-    () => inner.delete(path, cancel: cancel),
+    (CancelToken? c) => inner.delete(path, cancel: c),
   );
 
   @override
@@ -246,7 +266,7 @@ class FaultyRemoteStorage implements RemoteStorage {
     RemoteMethod.stat,
     path,
     cancel,
-    () => inner.stat(path, cancel: cancel),
+    (CancelToken? c) => inner.stat(path, cancel: c),
   );
 }
 

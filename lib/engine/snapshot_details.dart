@@ -107,9 +107,21 @@ Future<SnapshotDetails> walkSnapshot(
   int active = 0;
   Object? failure;
 
+  // Cancelled by the caller's token or by the first stop-worthy failure, so
+  // a worker that waits to retry sends no more requests (SL5.5).
+  final CancelToken stop = CancelToken();
+  cancel?.whenCancelled.then((_) => stop.cancel());
+
+  // Only gone and tooLarge let the walk of the next snapshot go on, so they
+  // must not hide a real failure that a sibling request reports later.
+  bool stopWorthy(Object e) =>
+      e is! StorageNotFound && e is! _TooLarge && e is! StorageCancelled;
+
   void finish() {
     if (done.isCompleted) return;
-    final Object? f = failure;
+    final Object? f = (cancel?.isCancelled ?? false) && failure != null
+        ? const StorageCancelled()
+        : failure;
     done.complete(switch (f) {
       null => DetailsLoaded(files, sizeUnknown ? null : bytes),
       StorageNotFound() => const DetailsGone(),
@@ -133,9 +145,9 @@ Future<SnapshotDetails> walkSnapshot(
             final List<RemoteEntry> entries =
                 await withRetry<List<RemoteEntry>>(
                   'snapshots.details',
-                  () => storage.list(folder, cancel: cancel),
+                  () => storage.list(folder, cancel: stop),
                   policy: policy,
-                  cancel: cancel,
+                  cancel: stop,
                   log: log,
                   wait: wait ?? (Duration d) => Future<void>.delayed(d),
                 );
@@ -155,7 +167,11 @@ Future<SnapshotDetails> walkSnapshot(
             }
             if (files > maxFiles) throw const _TooLarge();
           } catch (e) {
-            failure ??= e;
+            final Object? first = failure;
+            if (first == null || (stopWorthy(e) && !stopWorthy(first))) {
+              failure = e;
+            }
+            if (stopWorthy(e)) stop.cancel();
           } finally {
             active--;
             pump();

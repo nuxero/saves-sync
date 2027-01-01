@@ -163,12 +163,15 @@ final class SnapshotListing {
           () => storage.list(gameFolder, cancel: cancel),
           cancel,
         );
+        // A storage may check the token only before its call (SL6.6).
+        cancel?.throwIfCancelled();
       } on StorageNotFound {
         final RemoteEntry? root = await _retry<RemoteEntry?>(
           'snapshots.list',
           () => storage.stat(RelPath.root, cancel: cancel),
           cancel,
         );
+        cancel?.throwIfCancelled();
         return root == null
             ? const ListingFailed(SyncError.basePathMissing)
             : const NoSnapshots(NoSnapshotsReason.folderMissing);
@@ -236,6 +239,10 @@ final class SnapshotListing {
       result = ListingFailed(syncErrorOf(e));
     }
     await _logListing(gameId, target, result);
+    // A cancel during the log write still wins (SL6.6).
+    if ((cancel?.isCancelled ?? false) && result is! ListingCancelled) {
+      result = const ListingCancelled();
+    }
     return _Listed(result, target, handle);
   }
 

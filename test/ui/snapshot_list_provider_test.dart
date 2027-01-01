@@ -43,9 +43,6 @@ void main() {
     return c;
   }
 
-  Future<void> pumpEvents() =>
-      Future<void>.delayed(const Duration(milliseconds: 20));
-
   test('without an override the opener provider says it was not wired', () {
     final ProviderContainer c = ProviderContainer();
     addTearDown(c.dispose);
@@ -69,10 +66,14 @@ void main() {
         final SnapshotListState? v = next.value;
         if (v != null) seen.add(v);
       }, fireImmediately: true);
-      await pumpEvents();
-      expect(seen.last, isA<ListReady>());
-      expect((seen.last as ListReady).detailsComplete, isTrue);
-      expect(opener.closeCount, 1);
+      await eventually(
+        () =>
+            seen.isNotEmpty &&
+            seen.last is ListReady &&
+            (seen.last as ListReady).detailsComplete &&
+            opener.closeCount == 1,
+        reason: 'complete details and a closed handle',
+      );
     },
   );
 
@@ -88,10 +89,11 @@ void main() {
       await g.waitForArrivals(1);
       expect(opener.closeCount, 0);
       sub.close();
-      await pumpEvents();
+      await eventually(
+        () => opener.closeCount == 1 && s.inFlight == 0,
+        reason: 'the handle closed after the dispose',
+      );
       expect(g.sawCancelledToken, isTrue);
-      expect(opener.closeCount, 1);
-      expect(s.inFlight, 0);
     },
   );
 
@@ -101,12 +103,15 @@ void main() {
       snapshotListProvider('g1'),
       (AsyncValue<SnapshotListState>? _, AsyncValue<SnapshotListState> _) {},
     );
-    await pumpEvents();
-    expect(opener.openCount, 1);
+    await eventually(
+      () => opener.openCount == 1 && opener.closeCount == 1,
+      reason: 'the first listing done',
+    );
     c.invalidate(snapshotListProvider('g1'));
-    await pumpEvents();
-    expect(opener.openCount, 2);
-    expect(opener.closeCount, 2);
+    await eventually(
+      () => opener.openCount == 2 && opener.closeCount == 2,
+      reason: 'the second listing done',
+    );
   });
 
   test(
@@ -120,18 +125,24 @@ void main() {
       );
       await g.waitForArrivals(1);
       g.open();
-      await pumpEvents();
+      await eventually(
+        () => opener.closeCount == 1,
+        reason: 'the first listing done',
+      );
       final Gate g2 = s.hold(RemoteMethod.list);
       c.invalidate(snapshotListProvider('g1'));
       await g2.waitForArrivals(1);
       // The user edits the remote: the config provider changes.
       await c.read(appConfigProvider.notifier).setDeviceName('handheld');
-      await pumpEvents();
-      expect(g2.sawCancelledToken, isTrue);
+      await eventually(
+        () => g2.sawCancelledToken && opener.openCount >= 3,
+        reason: 'the old listing cancelled and a new one started',
+      );
       g2.open();
-      await pumpEvents();
-      expect(opener.openCount, greaterThanOrEqualTo(3));
-      expect(opener.closeCount, opener.openCount);
+      await eventually(
+        () => opener.closeCount == opener.openCount,
+        reason: 'every handle closed',
+      );
     },
   );
 
@@ -145,8 +156,10 @@ void main() {
           seen.add(next),
       fireImmediately: true,
     );
-    await pumpEvents();
+    await eventually(
+      () => seen.isNotEmpty && seen.last.value is ListFailed,
+      reason: 'a failed state',
+    );
     expect(seen.any((AsyncValue<SnapshotListState> v) => v.hasError), isFalse);
-    expect(seen.last.value, isA<ListFailed>());
   });
 }
