@@ -8,7 +8,9 @@ import 'fake_tree.dart';
 
 /// In-memory [RemoteStorage]. Later specs reuse it for engine tests.
 class FakeRemoteStorage implements RemoteStorage {
-  final FakeTree tree = FakeTree();
+  FakeRemoteStorage({FakeTree? tree}) : tree = tree ?? FakeTree();
+
+  final FakeTree tree;
 
   @override
   Future<List<RemoteEntry>> list(RelPath path, {CancelToken? cancel}) async {

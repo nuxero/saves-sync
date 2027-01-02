@@ -80,6 +80,15 @@ final class _Rule {
   int seen = 0;
 }
 
+final class _Cut {
+  _Cut(this.matcher, this.afterBytes, this.error, this.first);
+  final _Matcher matcher;
+  final int afterBytes;
+  final Object Function() error;
+  final int? first;
+  int seen = 0;
+}
+
 final class _GateEntry {
   _GateEntry(this.matcher, this.gate);
   final _Matcher matcher;
@@ -97,6 +106,13 @@ class FaultyRemoteStorage implements RemoteStorage {
   final int yields;
 
   final List<RecordedCall> calls = <RecordedCall>[];
+
+  /// Called with `before: true` when a call arrives (before gates and rules)
+  /// and with `before: false` when it has ended, with or without an error.
+  /// The kill test copies the remote from here (spec `push`, design 12.2).
+  void Function(RecordedCall call, {required bool before})? onCall;
+
+  final List<_Cut> _cuts = <_Cut>[];
   final List<_Rule> _rules = <_Rule>[];
   final List<_GateEntry> _gates = <_GateEntry>[];
   int inFlight = 0;
@@ -128,6 +144,27 @@ class FaultyRemoteStorage implements RemoteStorage {
     _rules.add(_Rule(_Matcher(method, path, under), error, when));
   }
 
+  /// Makes `upload` of [path] fail after its stream delivered [afterBytes]
+  /// bytes: the inner storage sees those bytes and then [error] from the
+  /// stream, as when a source breaks or a connection drops. [first] limits it
+  /// to the first n matching uploads.
+  void cutUpload(
+    RelPath path, {
+    bool under = false,
+    required int afterBytes,
+    required Object Function() error,
+    int? first,
+  }) {
+    _cuts.add(
+      _Cut(
+        _Matcher(RemoteMethod.upload, path, under),
+        afterBytes,
+        error,
+        first,
+      ),
+    );
+  }
+
   /// Holds matching calls until the returned gate is opened.
   Gate hold(
     RemoteMethod method, {
@@ -149,6 +186,7 @@ class FaultyRemoteStorage implements RemoteStorage {
   ) async {
     CancelToken? effective = cancel;
     calls.add(RecordedCall(m, p));
+    onCall?.call(RecordedCall(m, p), before: true);
     inFlight++;
     if (inFlight > maxInFlight) maxInFlight = inFlight;
     try {
@@ -177,6 +215,7 @@ class FaultyRemoteStorage implements RemoteStorage {
       return effective;
     } catch (_) {
       inFlight--;
+      onCall?.call(RecordedCall(m, p), before: false);
       rethrow;
     }
   }
@@ -192,6 +231,7 @@ class FaultyRemoteStorage implements RemoteStorage {
       return await call(effective);
     } finally {
       inFlight--;
+      onCall?.call(RecordedCall(m, p), before: false);
     }
   }
 
@@ -218,18 +258,45 @@ class FaultyRemoteStorage implements RemoteStorage {
     required int length,
     ProgressCallback? onProgress,
     CancelToken? cancel,
-  }) => _run(
-    RemoteMethod.upload,
-    path,
-    cancel,
-    (CancelToken? c) => inner.upload(
+  }) {
+    Stream<List<int>> source = data;
+    for (final _Cut cut in _cuts) {
+      if (!cut.matcher.matches(RemoteMethod.upload, path)) continue;
+      cut.seen++;
+      if (cut.first != null && cut.seen > cut.first!) continue;
+      source = _cutStream(source, cut.afterBytes, cut.error);
+      break;
+    }
+    return _run(
+      RemoteMethod.upload,
       path,
-      data,
-      length: length,
-      onProgress: onProgress,
-      cancel: c,
-    ),
-  );
+      cancel,
+      (CancelToken? c) => inner.upload(
+        path,
+        source,
+        length: length,
+        onProgress: onProgress,
+        cancel: c,
+      ),
+    );
+  }
+
+  static Stream<List<int>> _cutStream(
+    Stream<List<int>> s,
+    int n,
+    Object Function() error,
+  ) async* {
+    int seen = 0;
+    await for (final List<int> c in s) {
+      if (seen + c.length > n) {
+        if (n > seen) yield c.sublist(0, n - seen);
+        throw error();
+      }
+      seen += c.length;
+      yield c;
+    }
+    if (seen >= n) throw error();
+  }
 
   @override
   Stream<List<int>> download(

@@ -9,12 +9,33 @@ class _Node {
   final Map<String, _Node> children = <String, _Node>{};
   _Node.dir() : isDir = true, bytes = Uint8List(0);
   _Node.file(this.bytes) : isDir = false;
+
+  _Node copy() {
+    final _Node n = isDir ? _Node.dir() : _Node.file(Uint8List.fromList(bytes));
+    for (final MapEntry<String, _Node> e in children.entries) {
+      n.children[e.key] = e.value.copy();
+    }
+    return n;
+  }
 }
 
 /// In-memory file tree that follows the contract rules of `RemoteStorage` and
 /// `FolderAccess`. Shared by the fakes.
 class FakeTree {
-  final _Node _root = _Node.dir();
+  FakeTree() : _root = _Node.dir();
+  FakeTree._(this._root);
+
+  final _Node _root;
+
+  /// A deep copy, for tests that compare states or restart from one.
+  FakeTree clone() => FakeTree._(_root.copy());
+
+  /// Every path below the root (joined by `/`) with its bytes, or null for a
+  /// folder. Two trees are equal when their dumps are.
+  Map<String, List<int>?> dump() => <String, List<int>?>{
+    for (final (RelPath p, bool d, int? _) in walk(RelPath.root))
+      p.toString(): d ? null : read(p),
+  };
 
   _Node? _find(RelPath p) {
     _Node? n = _root;
