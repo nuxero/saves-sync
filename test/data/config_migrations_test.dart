@@ -35,7 +35,7 @@ void main() {
     for (int v = 1; v < JsonConfigRepository.currentSchemaVersion; v++) {
       expect(configMigrations.containsKey(v), isTrue, reason: 'from $v');
     }
-    expect(JsonConfigRepository.currentSchemaVersion, 2);
+    expect(JsonConfigRepository.currentSchemaVersion, 3);
   });
 
   test('a version 1 file migrates, keeps every field and a .v1.bak', () async {
@@ -54,7 +54,7 @@ void main() {
 
     final Map<String, Object?> written =
         jsonDecode(cfg().readAsStringSync()) as Map<String, Object?>;
-    expect(written['schemaVersion'], 2);
+    expect(written['schemaVersion'], 3);
     final Map<String, Object?> r1 =
         (written['remotes']! as List<Object?>).first! as Map<String, Object?>;
     expect(r1.containsKey('plainHttpConfirmedFor'), isTrue);
@@ -63,6 +63,28 @@ void main() {
 
     // A second load reads version 2 as it is.
     expect(await JsonConfigRepository(dir).load(), c);
+  });
+
+  test('a version 1 file gets lastPush: null on every game', () async {
+    cfg().writeAsStringSync(v1File);
+    await JsonConfigRepository(dir).load();
+    final Map<String, Object?> written =
+        jsonDecode(cfg().readAsStringSync()) as Map<String, Object?>;
+    final Map<Object?, Object?> g =
+        (written['games']! as List<Object?>).single! as Map;
+    expect(g.containsKey('lastPush'), isTrue);
+    expect(g['lastPush'], isNull);
+  });
+
+  test('a version 2 file migrates to 3 and keeps a .v2.bak', () async {
+    cfg().writeAsStringSync(
+      '{"schemaVersion": 2, "device": {"deviceName": "deck"}, "remotes": [], '
+      '"games": [{"id":"g1","label":"Hades","remoteId":"r1","targetFolder":"/h"}]}',
+    );
+    final AppConfig c = await JsonConfigRepository(dir).load();
+    expect(c.games.single.lastPush, isNull);
+    expect(File('${dir.path}/config.json.v2.bak').existsSync(), isTrue);
+    expect((jsonDecode(cfg().readAsStringSync()) as Map)['schemaVersion'], 3);
   });
 
   test('a version 2 file round-trips the trust fields', () async {

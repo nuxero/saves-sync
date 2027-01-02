@@ -24,6 +24,8 @@ const Map<String, Set<String>> _allowedLayers = {
 const Set<String> _pureLayers = {'domain', 'platform', 'engine'};
 const Set<String> _noFlutterLayers = {'domain', 'platform', 'data', 'engine'};
 
+final RegExp _folderAccessWord = RegExp(r'\bFolderAccess\b');
+
 final RegExp _importLine = RegExp(
   r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
   multiLine: true,
@@ -57,6 +59,17 @@ List<String> findViolations(Map<String, String> sources) {
     if (allowed == null) {
       out.add('${entry.key}: unknown layer "$layer"');
       continue;
+    }
+    // Spec `push`, PU1.5: engine code reads folders through `FolderReader`
+    // only, so it cannot write to a target folder (R4.10).
+    if (layer == 'engine') {
+      final code = entry.value
+          .split('\n')
+          .where((l) => !l.trimLeft().startsWith('//'))
+          .join('\n');
+      if (_folderAccessWord.hasMatch(code)) {
+        out.add('${entry.key}: engine must use FolderReader, not FolderAccess');
+      }
     }
     for (final m in _importLine.allMatches(entry.value)) {
       final target = m.group(1)!;
@@ -315,6 +328,30 @@ void main() {
         'ui imports engine',
         'lib/ui/a.dart',
         "import '../engine/b.dart';",
+        false,
+      ),
+      (
+        'engine names FolderAccess',
+        'lib/engine/a.dart',
+        'Future<void> f(FolderAccess a) async {}',
+        true,
+      ),
+      (
+        'engine names FolderAccess only in a comment',
+        'lib/engine/a.dart',
+        '/// Takes a FolderReader, not a FolderAccess.\nclass A {}',
+        false,
+      ),
+      (
+        'engine uses FolderReader',
+        'lib/engine/a.dart',
+        'Future<void> f(FolderReader a) async {}',
+        false,
+      ),
+      (
+        'ui may name FolderAccess',
+        'lib/ui/a.dart',
+        'Future<void> f(FolderAccess a) async {}',
         false,
       ),
       ('unknown layer', 'lib/misc/a.dart', "import 'dart:async';", true),

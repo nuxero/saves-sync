@@ -4,6 +4,7 @@ library;
 
 import 'package:meta/meta.dart';
 
+import '../domain/rules/folder_overlap.dart';
 import '../platform/storage_exception.dart';
 
 enum SyncErrorKind {
@@ -20,6 +21,12 @@ enum SyncErrorKind {
   invalidGameFolderName,
   invalidRemote,
   tooLarge,
+  operationBusy,
+  foldersOverlap,
+  deviceNameMissing,
+  snapshotExists,
+  verifyFailed,
+  sourceChanged,
   other,
 }
 
@@ -36,6 +43,9 @@ final class SyncError {
   /// For [SyncErrorKind.trustRequired]: the certificate or `http://` problem.
   final StorageTrustRequired? trust;
 
+  /// For [SyncErrorKind.foldersOverlap]: how the two folders relate.
+  final FolderRelation? overlap;
+
   /// The runtime type of the exception that caused this, for the log only.
   final String? errorType;
 
@@ -44,6 +54,7 @@ final class SyncError {
     this.message, {
     this.accessLost,
     this.trust,
+    this.overlap,
     this.errorType,
   });
 
@@ -75,6 +86,77 @@ final class SyncError {
     'which the app cannot handle.',
   );
 
+  // Spec `push` (design 9).
+
+  static const SyncError operationBusy = SyncError(
+    SyncErrorKind.operationBusy,
+    'Another operation is running for this game. Wait until it ends.',
+  );
+
+  static const SyncError deviceNameMissing = SyncError(
+    SyncErrorKind.deviceNameMissing,
+    'This device has no name yet. Set a device name in the settings.',
+  );
+
+  static const SyncError snapshotExists = SyncError(
+    SyncErrorKind.snapshotExists,
+    'A snapshot with this name exists already. Wait a second and push again.',
+  );
+
+  static const SyncError sourceChanged = SyncError(
+    SyncErrorKind.sourceChanged,
+    'A file in the target folder changed during the push. Close the game or '
+    'the tool that writes it, and push again.',
+  );
+
+  static const SyncError targetTooLarge = SyncError(
+    SyncErrorKind.tooLarge,
+    'The target folder has more than 100,000 files or 64 folder levels, '
+    'which the app cannot push.',
+  );
+
+  static const SyncError sizeUnknown = SyncError(
+    SyncErrorKind.other,
+    'The app cannot read the size of a file in the target folder. '
+    'Pick the folder again.',
+  );
+
+  static const SyncError journalUnavailable = SyncError(
+    SyncErrorKind.other,
+    'The app cannot write its own data folder. Free some space on this '
+    'device and try again.',
+  );
+
+  /// [count] is the number of files that are missing, different or extra.
+  factory SyncError.verifyFailed(int count) => SyncError(
+    SyncErrorKind.verifyFailed,
+    'The remote does not hold what was sent ($count '
+    '${count == 1 ? 'file' : 'files'} missing, different or extra). Nothing '
+    'was saved. Try again; if it repeats, check the free space and the '
+    'server.',
+  );
+
+  /// R3.10: names the folders by what the user called them, never by locator.
+  factory SyncError.foldersOverlap(
+    FolderRelation relation, {
+    required String gameLabel,
+    required String remoteName,
+  }) => SyncError(SyncErrorKind.foldersOverlap, switch (relation) {
+    FolderRelation.same =>
+      'The target folder of "$gameLabel" is the same folder as the storage '
+          'folder remote "$remoteName". Pick different folders.',
+    FolderRelation.aInsideB =>
+      'The target folder of "$gameLabel" is inside the storage folder '
+          'remote "$remoteName". Pick different folders.',
+    FolderRelation.bInsideA =>
+      'The storage folder remote "$remoteName" is inside the target '
+          'folder of "$gameLabel". Pick different folders.',
+    _ =>
+      'The app cannot tell if the target folder of "$gameLabel" and the '
+          'storage folder remote "$remoteName" are separate. Pick folders '
+          'on different drives, or pick them again.',
+  }, overlap: relation);
+
   static const String otherMessage =
       'Something went wrong while reading the remote. Try again.';
 
@@ -94,10 +176,12 @@ final class SyncError {
       other.kind == kind &&
       other.message == message &&
       other.accessLost == accessLost &&
+      other.overlap == overlap &&
       other.errorType == errorType;
 
   @override
-  int get hashCode => Object.hash(kind, message, accessLost, errorType);
+  int get hashCode =>
+      Object.hash(kind, message, accessLost, overlap, errorType);
 
   @override
   String toString() => 'SyncError(${kind.name}: $message)';

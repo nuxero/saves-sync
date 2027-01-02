@@ -68,7 +68,10 @@ abstract interface class ByteSink {
   Future<void> close();
 }
 
-abstract interface class FolderAccess {
+/// The read-only part of [FolderAccess]. Code that must never change a folder,
+/// such as a push reading the target folder (R4.10), takes this type, so a
+/// write call cannot be written there (spec `push`, PU1.2).
+abstract interface class FolderReader {
   /// Every file and folder below [root], recursively, as relative paths.
   ///
   /// A folder is yielded before its contents. The root is not yielded.
@@ -84,6 +87,20 @@ abstract interface class FolderAccess {
 
   Stream<List<int>> openRead(FolderRef root, RelPath file);
 
+  /// Null when [path] does not exist. `stat(root, RelPath.root)` is the access
+  /// check: it returns the root entry or throws StorageAccessLost (R3.7).
+  Future<FolderEntry?> stat(FolderRef root, RelPath path);
+
+  /// Free bytes on the volume of [root]. Null where unsupported (R6.4).
+  Future<int?> freeSpace(FolderRef root);
+
+  /// How [a] and [b] relate (R3.10). Reads no file contents. Returns
+  /// [FolderRelation.unknown] when the app cannot tell; callers treat that as
+  /// overlapping (R3.11).
+  Future<FolderRelation> compare(FolderRef a, FolderRef b);
+}
+
+abstract interface class FolderAccess implements FolderReader {
   /// Opens [file] for writing. The parent must exist. Throws
   /// StorageAlreadyExists if the file exists and [overwrite] is false.
   Future<ByteSink> openWrite(
@@ -99,18 +116,6 @@ abstract interface class FolderAccess {
 
   /// A file, or a folder with everything in it.
   Future<void> delete(FolderRef root, RelPath path);
-
-  /// Null when [path] does not exist. `stat(root, RelPath.root)` is the access
-  /// check: it returns the root entry or throws StorageAccessLost (R3.7).
-  Future<FolderEntry?> stat(FolderRef root, RelPath path);
-
-  /// Free bytes on the volume of [root]. Null where unsupported (R6.4).
-  Future<int?> freeSpace(FolderRef root);
-
-  /// How [a] and [b] relate (R3.10). Reads no file contents. Returns
-  /// [FolderRelation.unknown] when the app cannot tell; callers treat that as
-  /// overlapping (R3.11).
-  Future<FolderRelation> compare(FolderRef a, FolderRef b);
 }
 
 /// Copies [data] into [sink] chunk by chunk, awaiting [ByteSink.flush] after

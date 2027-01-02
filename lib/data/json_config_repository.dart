@@ -18,7 +18,7 @@ typedef ConfigMigration = Map<String, Object?> Function(Map<String, Object?>);
 /// run one at a time.
 class JsonConfigRepository implements ConfigRepository {
   /// 2: `webdav-tls` added the trust fields of WebDAV remotes.
-  static const int currentSchemaVersion = 2;
+  static const int currentSchemaVersion = 3;
   static const String fileName = 'config.json';
 
   final Directory directory;
