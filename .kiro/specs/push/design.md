@@ -203,11 +203,11 @@ start(config, gameId, confirmed):
       ListingFailed -> PushFailed(error); ListingCancelled -> PushCancelled(notCreated)
       pushTime = now()
       name = SnapshotName(pushTime, device)
+      if listing contains name.folderName -> PushFailed(snapshotExists, notCreated)   // before any question
       warnings = [ if !plan.hasFiles: EmptyTarget,
                    if newest(listing) != null && newest.timestamp > name.timestamp: ClockBehind ]
       unconfirmed = warnings.where(w => !confirmed.contains(w.kind))
       if unconfirmed.isNotEmpty -> PushNeedsConfirmation(warnings)        // nothing written
-      if listing contains name.folderName -> PushFailed(snapshotExists, notCreated)
       return await _write(handle.storage, t, plan, name)                  // section 6 and 7
     finally handle.close()
   finally lease.release()
@@ -435,7 +435,7 @@ final busyGamesProvider            = StreamProvider<Map<String, OperationKind>>(
 
 ### 12.1 Fakes
 
-- `FaultyRemoteStorage` gets `onCall(before, after)` hooks (PU11.1), a `failAfterBytes(path, n)` rule for `upload` (the stream is read up to `n` bytes, then the call throws), and a `snapshotState()`/`restoreState()` pair that copies the wrapped `FakeRemoteStorage` through `FakeTree.clone()`.
+- `FaultyRemoteStorage` gets `onCall(before, after)` hooks (PU11.1), a `cutUpload(path, afterBytes:, error:)` rule for `upload` (the inner storage gets the first `n` bytes and then the error from the stream), and `FakeTree.clone()` with `FakeRemoteStorage(tree:)`, which the kill test uses to copy and restore a remote.
 - `RecordingFolderAccess` wraps a `FakeFolderAccess`, records every call, and throws `TestFailure` on `openWrite`, `createFolder`, `rename` and `delete`.
 - `InMemoryOperationJournal` with a "fail the next write" switch.
 
@@ -457,7 +457,7 @@ A second loop runs recovery with a remote whose every call throws `StorageNetwor
 
 ### 12.4 Integration and server tests
 
-- `push_folder_test.dart`: a target of real files on a temporary folder, including nested and empty folders, a symbolic link to a file (pushed) and to a folder (not pushed), names with spaces and Unicode; the remote is a storage folder on another temporary folder; a cancel mid-upload (a 64 MiB file held by a gate on the `PUT` side through `failAfterBytes`); 10,000 files; the target is byte-for-byte unchanged (a tree hash before and after) and no file in it has a new modification time.
+- `push_folder_test.dart`: a target of real files on a temporary folder, including nested and empty folders, a symbolic link to a file (pushed) and to a folder (not pushed), names with spaces and Unicode; the remote is a storage folder on another temporary folder; a cancel mid-upload (a 192 MiB sparse file; the test cancels from the progress stream once 8 MiB were sent); 10,000 files; the target is byte-for-byte unchanged (a tree hash before and after) and no file in it has a new modification time.
 - `push_webdav_test.dart`: the same through `FakeWebDavServer`: a 401, a full disk (the server answers 507 after half of a `PUT`, WD7.7), a dropped connection (`CuttingProxy`, WD14.5), a cancel that leaves no partial, the leak check over the log and every `SyncError.message`, and the 2 GiB generated stream with the memory check of WD14.4.
 - `push_server_test.dart` (skipped without `WEBDAV_TEST_URL`, as `snapshot_listing_server_test.dart`): a fresh base folder; a push of a small tree with the check of names and sizes through a second `list`; a collision; a cancel; a 10,000-file push (5 folders of 2,000, 3 uploads at once) with the time printed; a wrong password last. The Nextcloud entry uses 2,000 files (`PUSH_FILES=400` as in `ci.yml`) unless its time allows more. The time limit of each `webdav-compat` entry stays 30 minutes (WC8.4); design 13 records the measured times.
 
@@ -477,3 +477,26 @@ D1 stateless `start` and confirmation by calling again. D2 journal. D3 `FolderRe
 8. **The push time.** It is read after the listing, so the time in the name is the time the write starts, not the time the user tapped. With a slow listing that is seconds later; the name only needs to sort.
 9. **Only files are counted as non-empty (D8).** A target with only empty folders asks for a confirmation. If you want a different rule, PU5.2 and D8 change.
 10. **Retention** (`remote-retention`) runs after a successful push and needs the game's lease. It will add one step in `_write` after the record of `lastPush`, before the lease is released; the result type gets a field then.
+
+## 15. Results of the build
+
+Authoring sandbox: Flutter 3.50.4, Dart 3.14.4, `rclone` 1.68.2. Docker is not available there, so Apache, nginx and Nextcloud run on CI only. `dart format --set-exit-if-changed .`, `flutter analyze --fatal-infos` and the whole `flutter test` (1,970 passed, 61 skipped, the skips being the root-user, real-server and `RUN_LARGE` tests) are clean.
+
+Differences from the design above:
+
+- The collision check (`snapshotExists`) runs right after the listing and before the warnings, so the user is not asked a question about a push that cannot happen (section 5.1).
+- `FaultyRemoteStorage` has `cutUpload` and an `onCall` hook, and no byte gate. A gate inside an upload stream would hang a fake that does not watch its token. The cancel tests cancel from the progress stream or at a held call instead (section 12.1).
+- A folder of the plan that cannot be listed because a file took its place (`StorageOtherError`) counts as one difference in the check of section 6.5.
+- `PushRejected` holds the overlap, the missing game, remote and device name, and busy. A lost target folder or a too large target is `PushFailed`, as the design says.
+
+Measured:
+
+| What | Where | Result |
+|---|---|---|
+| 10,000 files, 100 folders | `FakeRemoteStorage` | about 1 s |
+| 10,000 files, 100 folders | temporary folders through `LocalFolderAccess` | 8 s |
+| 10,000 files, 100 folders | rclone 1.68.2 over HTTPS, 3 uploads at once | 22 s |
+| one 2 GiB file | fake WebDAV server, discarding uploads | 58 s, resident memory grew by 37 MiB |
+| kill test | 2 scenarios, a kill before and after every remote call | no partial, no record and no incomplete snapshot after recovery |
+
+Apache, nginx and Nextcloud times: to be added from the CI run.
