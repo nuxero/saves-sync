@@ -72,7 +72,7 @@ Record for each task whether it ran in the authoring sandbox ("Run here") or nee
   - _Requirements: PU1, PU4.4, PU9_
   - Run here.
 
-- [ ] 12. Final check on CI
+- [x] 12. Final check on CI
   - `check`, every `webdav-compat` entry and the other jobs pass. Fill design section 15 and the "Results" of the pull request. Answer the open points of design section 14 that the runs settled (1, 2 and 4).
   - _Requirements: all_
-  - CI only: to be filled in from the run of the pull request.
+  - CI only. Run `53248186062` on commit `1da4052` passed in every job: `check`, the keyring jobs, the Linux and Android builds, the trust job and all four `webdav-compat` entries (rclone, Apache and nginx took 23 s to 49 s for 10,000 files; Nextcloud 450 s for 2,000 files and 16 minutes in all). Design section 15 has the table and the open points the runs settled.

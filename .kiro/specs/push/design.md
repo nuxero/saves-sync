@@ -499,4 +499,13 @@ Measured:
 | one 2 GiB file | fake WebDAV server, discarding uploads | 58 s, resident memory grew by 37 MiB |
 | kill test | 2 scenarios, a kill before and after every remote call | no partial, no record and no incomplete snapshot after recovery |
 
-Apache, nginx and Nextcloud times: to be added from the CI run.
+Push times on the CI runners (run `53248186062`, commit `1da4052`; every job passed, the longest entry, Nextcloud, took 16 minutes of its 30):
+
+| Server | Files | Push |
+|---|---|---|
+| rclone | 10,000 | 37 s (22 s in the sandbox) |
+| Apache | 10,000 | 49 s |
+| nginx | 10,000 | 23 s |
+| Nextcloud | 2,000 (fallback) | 450 s |
+
+Nextcloud's 450 s for 2,000 files is about 4.4 files a second, against 372 s for the same count in the listing spec's upload (which has no check pass). A 10,000-file push there would take about 37 minutes, so open point 4 stands: the CI entry pushes 2,000. Open points 1 and 2 are not settled by these runs (no server cuts a connection in the matrix run and none moves a folder by copying); point 5 is settled for the four servers: the check of names passed on every one of them, Nextcloud included.
