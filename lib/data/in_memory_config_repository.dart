@@ -7,6 +7,10 @@ class InMemoryConfigRepository implements ConfigRepository {
   AppConfig _config;
   final AsyncQueue _queue = AsyncQueue();
 
+  /// The current config, without going through the queue. For tests that read
+  /// it inside a synchronous callback.
+  AppConfig get current => _config;
+
   /// When set, [load] throws this.
   Object? loadError;
 

@@ -19,7 +19,7 @@ void main() {
     final RelPath snap = h.inGame(h.snapshotName);
     int files = 0;
     int bytes = 0;
-    for (final (String name, bool isDir, int? size) in h.fake.tree.list(snap)) {
+    for (final (String name, bool isDir, int? _) in h.fake.tree.list(snap)) {
       expect(isDir, isTrue);
       for (final (String f, bool d, int? s) in h.fake.tree.list(
         snap.child(name),
