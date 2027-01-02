@@ -14,6 +14,7 @@ import 'json_config_repository.dart';
 
 const Map<int, ConfigMigration> configMigrations = <int, ConfigMigration>{
   1: migrateV1ToV2,
+  2: migrateV2ToV3,
 };
 
 /// Spec `webdav-tls`: adds `plainHttpConfirmedFor` and `trustedCertificate`,
@@ -32,6 +33,22 @@ Map<String, Object?> migrateV1ToV2(Map<String, Object?> doc) {
         }
       else
         r,
+  ];
+  return out;
+}
+
+/// Spec `push`: adds `lastPush`, null, to every game that lacks the key.
+/// Existing keys are kept.
+Map<String, Object?> migrateV2ToV3(Map<String, Object?> doc) {
+  final Map<String, Object?> out = Map<String, Object?>.of(doc);
+  final Object? games = doc['games'];
+  if (games is! List) return out;
+  out['games'] = <Object?>[
+    for (final Object? g in games)
+      if (g is Map)
+        <String, Object?>{'lastPush': null, ...Map<String, Object?>.from(g)}
+      else
+        g,
   ];
   return out;
 }
